@@ -1,9 +1,8 @@
-import 'dart:io';
-
 import 'package:flutter/material.dart';
 import 'package:salu_core/salu_core.dart';
 
 import '../../assistant/assistant.dart';
+import '../../media/managed_media_store.dart';
 import 'meal_editor_ai.dart';
 import 'meal_editor_data.dart';
 
@@ -35,13 +34,45 @@ class _MealItemFormState extends State<_MealItemForm> {
   late final _amount = TextEditingController(
     text: widget.item?.portion?.amount.toString() ?? '',
   );
+  late final _kcal = TextEditingController(
+    text: _initialNutrient(NutrientKey.energyKcal),
+  );
+  late final _protein = TextEditingController(
+    text: _initialNutrient(NutrientKey.proteinG),
+  );
+  late final _carbs = TextEditingController(
+    text: _initialNutrient(NutrientKey.carbohydrateG),
+  );
+  late final _fat = TextEditingController(
+    text: _initialNutrient(NutrientKey.fatG),
+  );
   late MealUnit _unit = widget.item?.portion?.unit ?? MealUnit.grams;
+
+  String _initialNutrient(NutrientKey key) {
+    final value = widget.item?.nutrients[key];
+    return value != null && value.isKnown
+        ? mealNumberText(value.numericValue!)
+        : '';
+  }
 
   @override
   void dispose() {
     _name.dispose();
     _amount.dispose();
+    _kcal.dispose();
+    _protein.dispose();
+    _carbs.dispose();
+    _fat.dispose();
     super.dispose();
+  }
+
+  String? _optionalNonNegativeError(String? value) {
+    if (value == null || value.trim().isEmpty) return null;
+    final parsed = mealNumber(value);
+    if (parsed == null || parsed < 0 || !parsed.isFinite) {
+      return 'Enter zero or a positive number.';
+    }
+    return null;
   }
 
   void _apply() {
@@ -51,13 +82,47 @@ class _MealItemFormState extends State<_MealItemForm> {
     final name = _name.text.trim();
     final item = widget.item;
     final food = widget.food;
-    Navigator.of(context).pop(
-      food != null
-          ? catalogueMealItem(food, portion)
-          : item != null
-              ? reviseMealItem(item, name, portion)
-              : PhotoMealItem(name: name, portion: portion),
-    );
+    if (food != null) {
+      Navigator.of(context).pop(catalogueMealItem(food, portion));
+      return;
+    }
+    var next = item != null
+        ? reviseMealItem(item, name, portion)
+        : PhotoMealItem(name: name, portion: portion);
+
+    final edits = <NutrientKey, TextEditingController>{
+      NutrientKey.energyKcal: _kcal,
+      NutrientKey.proteinG: _protein,
+      NutrientKey.carbohydrateG: _carbs,
+      NutrientKey.fatG: _fat,
+    };
+    final values = Map<NutrientKey, NutrientValue>.of(next.nutrients.values);
+    var changedNutrients = false;
+    for (final entry in edits.entries) {
+      final raw = entry.value.text.trim();
+      final before = _initialNutrient(entry.key);
+      if (raw == before && item != null) continue;
+      changedNutrients = true;
+      if (raw.isEmpty) {
+        values.remove(entry.key);
+      } else {
+        final parsed = mealNumber(raw);
+        if (parsed != null && parsed >= 0) {
+          values[entry.key] = NutrientReported(parsed);
+        }
+      }
+    }
+    if (changedNutrients) {
+      final screened = screenNutrition(
+        NutrientProfile(values),
+        portion: portion,
+      );
+      next = next.copyWith(
+        nutrients: screened.profile,
+        reviewIssues: screened.issues,
+      );
+    }
+    Navigator.of(context).pop(next);
   }
 
   @override
@@ -98,13 +163,59 @@ class _MealItemFormState extends State<_MealItemForm> {
                 unit: _unit,
                 onChanged: (unit) => setState(() => _unit = unit),
               ),
+              if (widget.food == null) ...[
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: _kcal,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Calories (optional)',
+                    suffixText: 'kcal',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _protein,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Protein (optional)',
+                    suffixText: 'g',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _carbs,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Carbs (optional)',
+                    suffixText: 'g',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _fat,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Fat (optional)',
+                    suffixText: 'g',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+              ],
               const SizedBox(height: 8),
               Text(switch ((widget.item, widget.food)) {
                 (final item?, _) when item.labelPath != null =>
                   'Changing the food name clears its previous nutrition and label link.',
                 (_, final food?) =>
                   'Catalogue: ${food.source.dataset}. Nutrition needs an amount that can be converted to grams.',
-                _ => 'Leave the amount blank if you don’t know it.',
+                _ => 'Leave fields blank if you don’t know them.',
               }),
             ],
           ),
@@ -123,29 +234,37 @@ Future<PhotoMealItem?> editMealLabel(
   BuildContext context, {
   required PhotoMealItem item,
   required String labelPath,
+  required ManagedMediaStore media,
   required Future<LabelTranscription?> Function() readLabel,
   LabelTranscription? initial,
+  String? providerLabel,
 }) =>
     showDialog<PhotoMealItem>(
       context: context,
       builder: (_) => _MealLabelForm(
           item: item,
           labelPath: labelPath,
+          media: media,
           readLabel: readLabel,
-          initial: initial),
+          initial: initial,
+          providerLabel: providerLabel),
     );
 
 class _MealLabelForm extends StatefulWidget {
   const _MealLabelForm(
       {required this.item,
       required this.labelPath,
+      required this.media,
       required this.readLabel,
-      this.initial});
+      this.initial,
+      this.providerLabel});
 
   final PhotoMealItem item;
   final String labelPath;
+  final ManagedMediaStore media;
   final Future<LabelTranscription?> Function() readLabel;
   final LabelTranscription? initial;
+  final String? providerLabel;
 
   @override
   State<_MealLabelForm> createState() => _MealLabelFormState();
@@ -161,6 +280,7 @@ class _MealLabelFormState extends State<_MealLabelForm> {
   String? _error;
   bool _reading = false;
   bool _transcribed = false;
+  List<NutritionIssue> _issues = const [];
 
   @override
   void initState() {
@@ -177,12 +297,14 @@ class _MealLabelFormState extends State<_MealLabelForm> {
     }
     _unit = label.basis.unit;
     _transcribed = true;
+    _issues = label.issues;
   }
 
   Future<void> _readLabel() async {
     setState(() {
       _reading = true;
       _error = null;
+      _issues = const [];
     });
     try {
       final result = await widget.readLabel();
@@ -243,12 +365,16 @@ class _MealLabelFormState extends State<_MealLabelForm> {
       );
       return;
     }
+    final merged = NutrientProfile(
+      {...widget.item.nutrients.values, ...scaled.values},
+    );
+    final screened = screenNutrition(merged, portion: widget.item.portion);
     Navigator.of(context).pop(
       widget.item.copyWith(
         labelPath: widget.labelPath,
-        nutrients: NutrientProfile(
-            {...widget.item.nutrients.values, ...scaled.values}),
+        nutrients: merged,
         source: 'nutrition-label',
+        reviewIssues: screened.issues,
       ),
     );
   }
@@ -269,12 +395,12 @@ class _MealLabelFormState extends State<_MealLabelForm> {
               width: double.infinity,
               child: InteractiveViewer(
                 maxScale: 5,
-                child: Image.file(
-                  File(widget.labelPath),
+                child: ManagedMediaImage(
+                  reference: widget.labelPath,
+                  media: widget.media,
                   fit: BoxFit.contain,
                   semanticLabel: 'Nutrition label photo',
-                  errorBuilder: (context, error, stackTrace) =>
-                      const Center(child: Text('Label photo unavailable.')),
+                  unavailableText: 'Label photo unavailable.',
                 ),
               ),
             ),
@@ -285,8 +411,8 @@ class _MealLabelFormState extends State<_MealLabelForm> {
               )
             else ...[
               Text('Amount eaten: ${mealPortionText(consumed)}.'),
-              const Text(
-                  'Read with AI sends only this label photo to OpenAI using your ChatGPT connection.'),
+              Text(
+                  'Read with AI sends only this label photo to ${widget.providerLabel ?? 'your selected AI provider'}. Provider plan limits or user-funded API billing may apply.'),
               OutlinedButton(
                 onPressed: _reading ? null : _readLabel,
                 child: Text(_reading ? 'Reading label…' : 'Read label with AI'),
@@ -294,6 +420,29 @@ class _MealLabelFormState extends State<_MealLabelForm> {
               if (_transcribed)
                 const Text(
                     'Check every proposed value against the label before applying.'),
+              if (_issues.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8, bottom: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Review warnings',
+                        style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                      ),
+                      for (final issue in _issues)
+                        Text(
+                          mealNutritionIssueText(issue),
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: Theme.of(context).colorScheme.error,
+                                  ),
+                        ),
+                    ],
+                  ),
+                ),
               const Text(
                 'Enter the printed basis in the same unit as the amount eaten. Reviewed values replace only the matching nutrients; other recorded values are unchanged.',
               ),
