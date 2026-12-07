@@ -82,7 +82,9 @@ void main() {
 
     await tester.enterText(
       find.widgetWithText(
-          TextField, 'What did you have? (optional with photo)'),
+        TextField,
+        'Meal description (auto-filled from photo or type your own)',
+      ),
       'Lunch: oat porridge',
     );
     await tester.pumpAndSettle();
@@ -115,7 +117,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Rolled oats'), findsOneWidget);
-    expect(find.text('40 g'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '40'), findsOneWidget);
     expect(find.text('Nutrition unknown'), findsOneWidget);
 
     await _scrollAndTap(tester, find.text('Edit food'));
@@ -127,7 +129,7 @@ void main() {
     await tester.tap(find.text('Apply to draft'));
     await tester.pumpAndSettle();
 
-    expect(find.text('65 g'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '65'), findsOneWidget);
     expect(find.text('Meal totals: Nutrition unknown'), findsOneWidget);
 
     await _scrollAndTap(tester, find.text('Save changes'));
@@ -160,7 +162,7 @@ void main() {
     await tester.tap(find.text('Lunch: oat porridge'));
     await tester.pumpAndSettle();
 
-    expect(find.text('65 g'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '65'), findsOneWidget);
     expect(find.text('Nutrition unknown'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('Meal totals: Nutrition unknown'),

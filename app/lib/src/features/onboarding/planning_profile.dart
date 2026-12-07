@@ -8,11 +8,26 @@ import 'local_json_file.dart';
 
 export 'package:salu_core/salu_core.dart'
     show
+        ActivityLevel,
+        ActivityLevelDetails,
         AllergenId,
         AllergenIdLabel,
+        BiologicalSex,
+        DietaryRestriction,
+        DietaryRestrictionLabel,
         FoodPreferences,
+        MedicalCondition,
+        MedicalConditionDetails,
         PlanningProfile,
+        TargetEstimateIncomplete,
+        TargetEstimateOutcome,
+        TargetEstimateReady,
+        TargetEstimateRequiresGuidance,
+        WeightGoalDirection,
+        WeightGoalDirectionLabel,
         WeightUnit,
+        estimateBaselineTargets,
+        inferWeightGoalDirection,
         resolveAllergen,
         resolveStrictAllergens;
 

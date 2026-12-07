@@ -45,6 +45,7 @@ final class RecipeLibraryRepository {
             method: recipe.method,
             allergens: recipe.allergens,
             allergenSource: recipe.allergenSource,
+            mealTypes: recipe.mealTypes,
             ingredients: [
               for (final (id, grams, name) in recipe.ingredients)
                 RecipeIngredient(
@@ -134,6 +135,7 @@ typedef _Starter = ({
   String method,
   Set<String>? allergens,
   String? allergenSource,
+  Set<String> mealTypes,
   List<(int, double, String)> ingredients,
 });
 
@@ -146,6 +148,7 @@ const _starterRecipes = <_Starter>[
         'Toss chopped tomato and onion with drained chickpeas and olive oil.',
     allergens: <String>{},
     allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (173757, 180, 'Cooked chickpeas, drained'),
       (170457, 120, 'Tomatoes'),
@@ -161,6 +164,7 @@ const _starterRecipes = <_Starter>[
         'Toast the bread, then top with drained sardines and sliced tomato.',
     allergens: null,
     allergenSource: null,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (175139, 90, 'Oil-packed sardines, drained'),
       (172688, 90, 'Whole-wheat bread'),
@@ -174,6 +178,7 @@ const _starterRecipes = <_Starter>[
     method: 'Stir oats into the yogurt and top with sliced banana.',
     allergens: <String>{'milk', 'wheatGluten'},
     allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'breakfast'},
     ingredients: [
       (171304, 200, 'Plain Greek yogurt'),
       (169705, 55, 'Dry oats'),
@@ -188,6 +193,7 @@ const _starterRecipes = <_Starter>[
         'Warm cooked rice and lentils; serve with sliced tomato and olive oil.',
     allergens: <String>{},
     allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (172421, 160, 'Cooked lentils, drained'),
       (169757, 165, 'Cooked white rice'),
@@ -202,6 +208,7 @@ const _starterRecipes = <_Starter>[
     method: 'Pan-sear diced tofu and carrot; serve over warm cooked quinoa.',
     allergens: <String>{'soy'},
     allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (172475, 150, 'Firm tofu'),
       (168917, 160, 'Cooked quinoa'),
@@ -217,6 +224,7 @@ const _starterRecipes = <_Starter>[
         'Toss warm cooked pasta with drained tuna, sliced tomato and olive oil.',
     allergens: null,
     allergenSource: null,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (168928, 185, 'Cooked pasta'),
       (173709, 110, 'Tuna in water, drained'),
@@ -232,6 +240,7 @@ const _starterRecipes = <_Starter>[
         'Warm cooked chicken and couscous, then serve with chopped tomato and olive oil.',
     allergens: <String>{'wheatGluten'},
     allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (171477, 130, 'Roasted chicken breast'),
       (169700, 180, 'Cooked couscous'),
@@ -247,11 +256,140 @@ const _starterRecipes = <_Starter>[
         'Mash drained cooked beans with olive oil; spread on toast with crumbled feta.',
     allergens: null,
     allergenSource: null,
+    mealTypes: <String>{'lunch', 'dinner'},
     ingredients: [
       (170378, 145, 'Cooked broad beans, drained'),
       (173420, 50, 'Feta'),
       (172688, 90, 'Whole-wheat bread'),
       (171413, 8, 'Olive oil'),
+    ],
+  ),
+  (
+    id: 'chia-banana-bowl',
+    name: 'Chia, banana and almond bowl',
+    minutes: 5,
+    method:
+        'Soak chia seeds in water and top with sliced banana, apple and almonds.',
+    allergens: <String>{'treeNut'},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'breakfast'},
+    ingredients: [
+      (170554, 30, 'Chia seeds'),
+      (173944, 120, 'Bananas (edible weight)'),
+      (171688, 100, 'Apples'),
+      (170567, 20, 'Almonds'),
+    ],
+  ),
+  (
+    id: 'egg-avocado-plate',
+    name: 'Boiled eggs, avocado and tomato plate',
+    minutes: 10,
+    method: 'Slice hard-boiled eggs and avocado over fresh spinach and tomato.',
+    allergens: <String>{'egg'},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'breakfast'},
+    ingredients: [
+      (173424, 100, 'Hard-boiled eggs'),
+      (171705, 80, 'Avocado'),
+      (170457, 100, 'Tomatoes'),
+      (168462, 40, 'Spinach'),
+    ],
+  ),
+  (
+    id: 'fruit-chia-bowl',
+    name: 'Kiwi, mango and chia bowl',
+    minutes: 5,
+    method: 'Dice kiwi, mango and banana and stir with soaked chia seeds.',
+    allergens: <String>{},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'breakfast'},
+    ingredients: [
+      (168153, 120, 'Kiwifruit'),
+      (169910, 120, 'Mango'),
+      (173944, 80, 'Bananas (edible weight)'),
+      (170554, 25, 'Chia seeds'),
+    ],
+  ),
+  (
+    id: 'chicken-sweet-potato',
+    name: 'Roasted chicken, sweet potato and broccoli',
+    minutes: 25,
+    method:
+        'Roast sweet potato and broccoli with olive oil; serve with sliced chicken breast.',
+    allergens: <String>{},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
+    ingredients: [
+      (171477, 150, 'Roasted chicken breast'),
+      (168482, 180, 'Sweet potatoes'),
+      (170379, 120, 'Broccoli'),
+      (171413, 10, 'Olive oil'),
+    ],
+  ),
+  (
+    id: 'salmon-quinoa-greens',
+    name: 'Baked salmon, quinoa and broccoli',
+    minutes: 20,
+    method:
+        'Bake salmon with olive oil and serve alongside warm quinoa and steamed broccoli.',
+    allergens: <String>{'fish'},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
+    ingredients: [
+      (175168, 140, 'Atlantic salmon'),
+      (168917, 150, 'Cooked quinoa'),
+      (170379, 110, 'Broccoli'),
+      (171413, 8, 'Olive oil'),
+    ],
+  ),
+  (
+    id: 'cod-potato-collards',
+    name: 'Cod with boiled potatoes and collard greens',
+    minutes: 25,
+    method:
+        'Serve baked Atlantic cod with boiled potatoes, collard greens and olive oil.',
+    allergens: <String>{'fish'},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
+    ingredients: [
+      (171956, 150, 'Fresh Atlantic cod'),
+      (170026, 200, 'Potatoes'),
+      (170407, 130, 'Cooked collard greens'),
+      (171413, 12, 'Olive oil'),
+    ],
+  ),
+  (
+    id: 'black-bean-avocado',
+    name: 'Black bean, avocado and pepper bowl',
+    minutes: 10,
+    method:
+        'Combine warm black beans with diced avocado, sweet pepper, tomato and olive oil.',
+    allergens: <String>{},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'lunch', 'dinner'},
+    ingredients: [
+      (173735, 180, 'Cooked black beans'),
+      (171705, 75, 'Avocado'),
+      (170108, 100, 'Red sweet peppers'),
+      (170457, 100, 'Tomatoes'),
+      (171413, 8, 'Olive oil'),
+    ],
+  ),
+  (
+    id: 'egg-spinach-mushrooms',
+    name: 'Eggs, spinach and sautéed mushrooms',
+    minutes: 12,
+    method:
+        'Sauté mushrooms and spinach in olive oil; serve with hard-boiled eggs and avocado.',
+    allergens: <String>{'egg'},
+    allergenSource: _starterAllergenProvenance,
+    mealTypes: <String>{'breakfast', 'lunch', 'dinner'},
+    ingredients: [
+      (173424, 150, 'Hard-boiled eggs'),
+      (168462, 80, 'Spinach'),
+      (169251, 100, 'White mushrooms'),
+      (171705, 70, 'Avocado'),
+      (171413, 10, 'Olive oil'),
     ],
   ),
 ];

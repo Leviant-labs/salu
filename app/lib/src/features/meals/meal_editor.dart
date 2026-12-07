@@ -18,6 +18,7 @@ import 'meal_editor_controller.dart';
 import 'meal_editor_data.dart';
 import 'meal_editor_dialogs.dart';
 import 'meal_estimation.dart';
+import 'meal_item_card.dart';
 
 /// Route for logging a new meal or revising one already in the diary.
 class MealEditor extends StatelessWidget {
@@ -44,6 +45,7 @@ class MealEditor extends StatelessWidget {
     this.initialSlot,
     this.initialCorrection = '',
     this.library,
+    this.autoPickSource,
   });
 
   final PhotoMeal? meal;
@@ -67,6 +69,7 @@ class MealEditor extends StatelessWidget {
   final MealSlot? initialSlot;
   final String initialCorrection;
   final FoodLibrary? library;
+  final ImageSource? autoPickSource;
 
   @override
   Widget build(BuildContext context) => _MealEditorRoute(editor: this);
@@ -150,6 +153,10 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
     if (_initialFood != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _editFood(0);
+      });
+    } else if (widget.editor.autoPickSource case final source?) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _pickMealPhoto(source);
       });
     }
   }
@@ -754,6 +761,117 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
     });
   }
 
+  Future<void> _analyzeWithAi() async {
+    if (_busy || _conflict) return;
+    final caption = _caption.text.trim();
+    final photoPath = _photoPath;
+    if (photoPath == null && caption.isEmpty) return;
+    _start('Analyzing meal photo…');
+    try {
+      final result = await analyzeMealDraft(
+        caption: caption,
+        photoPath: photoPath,
+        assistant: widget.editor.assistant,
+        media: _media,
+        newId: widget.editor.newId,
+        fence: widget.editor.fence,
+        requestId: _requestId,
+      );
+      if (!mounted) return;
+      if (result.items.isEmpty && result.description == null) {
+        _showError(
+          'Could not identify foods from this input. You can add or edit foods manually below.',
+        );
+        return;
+      }
+      setState(() {
+        if (result.description != null && _caption.text.trim().isEmpty) {
+          _caption.text = result.description!;
+        }
+        if (result.items.isNotEmpty) {
+          _items = [..._items, ...result.items];
+        }
+        _saveRequestId = null;
+      });
+    } on SaluAssistantException catch (error) {
+      _showError(error.message);
+    } on FormatException {
+      _showError(
+        'Could not parse the AI reply. You can add or edit foods manually below.',
+      );
+    } catch (_) {
+      _showError(
+        'Could not analyze this meal right now. You can add or edit foods manually below.',
+      );
+    } finally {
+      _finish();
+    }
+  }
+
+  Widget _mealTotalsSummary(BuildContext context) {
+    final theme = Theme.of(context);
+    final profiles = [for (final item in _items) item.nutrients];
+    String totalFor(NutrientKey key) {
+      var sum = NutrientSum.zero;
+      var known = false;
+      for (final profile in profiles) {
+        final value = profile[key];
+        known |= value.isKnown;
+        sum = sum.adding(value);
+      }
+      if (!known || !sum.value.isFinite) return '-- ${key.unit}';
+      return '${sum.includesEstimate ? '≈' : ''}${mealNumberText(sum.value)} ${key.unit}';
+    }
+
+    return GlassSurface(
+      accentBorder: true,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Meal totals (live)',
+            style: theme.textTheme.titleSmall?.copyWith(
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 14,
+            runSpacing: 6,
+            children: [
+              for (final key in const [
+                NutrientKey.energyKcal,
+                NutrientKey.proteinG,
+                NutrientKey.carbohydrateG,
+                NutrientKey.fatG,
+                NutrientKey.fiberG,
+              ])
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(key.label, style: theme.textTheme.labelSmall),
+                    Text(
+                      totalFor(key),
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Meal totals: ${mealTotalDetails(_items)}',
+            style: theme.textTheme.bodySmall,
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isNew = _original == null;
@@ -762,6 +880,9 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
                     _caption.text, widget.editor.today ?? widget.editor.date)
                 .length >
             1;
+    final canAnalyze = !_busy &&
+        !_conflict &&
+        (_photoPath != null || _caption.text.trim().isNotEmpty);
     final canSaveNew = !_busy &&
         !ambiguousDate &&
         (_photoPath != null ||
@@ -846,27 +967,33 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
                           const SizedBox(height: 12),
                         ],
                         if (_photoPath case final path?)
-                          SizedBox(
-                            height: 216,
-                            child: ManagedMediaImage(
-                              reference: path,
-                              media: _media,
-                              fit: BoxFit.contain,
-                              cacheWidth: 1200,
-                              semanticLabel: 'Meal photo',
-                              unavailableText: 'Meal photo unavailable.',
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: SizedBox(
+                              height: 216,
+                              child: ManagedMediaImage(
+                                reference: path,
+                                media: _media,
+                                fit: BoxFit.cover,
+                                cacheWidth: 1200,
+                                semanticLabel: 'Meal photo',
+                                unavailableText: 'Meal photo unavailable.',
+                              ),
                             ),
                           ),
                         if (isNew) ...[
+                          const SizedBox(height: 6),
                           Text(
                             'Meal photo',
                             style: Theme.of(context).textTheme.titleMedium,
                           ),
                           const Text(
-                            'Take a picture or choose one from your gallery.',
+                            'Take a picture or choose one from your gallery, then analyze to fill in the description and editable calories.',
                           ),
+                          const SizedBox(height: 8),
                           Wrap(
                             spacing: 8,
+                            runSpacing: 6,
                             children: [
                               OutlinedButton.icon(
                                 onPressed: _busy
@@ -891,6 +1018,19 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
                                 ),
                             ],
                           ),
+                          if (_photoPath != null && _items.isEmpty) ...[
+                            const SizedBox(height: 10),
+                            FilledButton.icon(
+                              onPressed: canAnalyze ? _analyzeWithAi : null,
+                              icon: const Icon(Icons.auto_awesome_outlined),
+                              label: const Text('Analyze photo with AI'),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              'Sends this photo and any description to ${_providerLabel ?? 'your selected AI provider'} to fill editable description, calories & macros.',
+                              style: Theme.of(context).textTheme.bodySmall,
+                            ),
+                          ],
                         ],
                         const SizedBox(height: 12),
                         TextButton.icon(
@@ -919,8 +1059,8 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
                           maxLength: 1000,
                           decoration: InputDecoration(
                             labelText: isNew
-                                ? 'What did you have? (optional with photo)'
-                                : 'Meal notes (optional)',
+                                ? 'Meal description (auto-filled from photo or type your own)'
+                                : 'Meal description',
                             hintText:
                                 isNew ? 'e.g. Lunch: soup and a roll' : null,
                             counterText: '',
@@ -939,7 +1079,7 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
                                           widget.editor.date;
                                     }
                                   })
-                              : null,
+                              : (_) => setState(() => _saveRequestId = null),
                         ),
                         const SizedBox(height: 8),
                         InputDecorator(
@@ -962,38 +1102,83 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
                                       setState(() {
                                         _slot = slot;
                                         _slotWasSelected = true;
+                                        _saveRequestId = null;
                                       });
                                     },
                             ),
                           ),
                         ),
-                        const SizedBox(height: 16),
-                        if (isNew) ...[
-                          if (_items.isEmpty) ...[
-                            FilledButton.icon(
-                              onPressed: canSaveNew
-                                  ? () => _saveNew(withEstimate: true)
-                                  : null,
-                              icon: const Icon(Icons.auto_awesome_outlined),
-                              label: const Text('Save with AI estimate'),
-                            ),
+                        if (isNew || _items.isEmpty) ...[
+                          const SizedBox(height: 14),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (!isNew ||
+                                  _photoPath == null ||
+                                  _items.isNotEmpty)
+                                FilledButton.icon(
+                                  onPressed: canAnalyze ? _analyzeWithAi : null,
+                                  icon: const Icon(Icons.auto_awesome_outlined),
+                                  label: Text(
+                                    _photoPath != null
+                                        ? 'Analyze photo with AI'
+                                        : 'Estimate with AI',
+                                  ),
+                                ),
+                              if (isNew && _items.isEmpty)
+                                OutlinedButton.icon(
+                                  onPressed: canSaveNew
+                                      ? () => _saveNew(withEstimate: true)
+                                      : null,
+                                  icon: const Icon(Icons.flash_on_outlined),
+                                  label: const Text('Save with AI estimate'),
+                                ),
+                            ],
+                          ),
+                          if (!isNew ||
+                              _photoPath == null ||
+                              _items.isNotEmpty) ...[
+                            const SizedBox(height: 6),
                             Text(
-                              'Save with AI sends the selected meal photo and any text above to ${_providerLabel ?? 'your selected AI provider'}. Provider plan limits or user-funded API billing may apply. The meal is saved with any available estimates, or locally without estimates if the provider is unavailable.',
+                              'AI analysis sends the photo and description above to ${_providerLabel ?? 'your selected AI provider'} so you can review and edit every field before saving.',
+                              style: Theme.of(context).textTheme.bodySmall,
                             ),
                           ],
                         ],
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
+                        if (_items.isNotEmpty) ...[
+                          _mealTotalsSummary(context),
+                          const SizedBox(height: 10),
+                        ],
                         Text(
-                          'Foods',
+                          'Foods & editable nutrition',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
+                        const SizedBox(height: 4),
                         if (_items.isEmpty)
-                          const Text('No foods identified yet.'),
+                          const Text(
+                            'No foods yet. Tap Analyze photo with AI, search the catalogue, or add a food manually.',
+                          ),
                         for (var i = 0; i < _items.length; i++) _itemCard(i),
-                        Text('Meal totals: ${mealTotalDetails(_items)}'),
+                        if (_items.isEmpty) ...[
+                          const SizedBox(height: 4),
+                          Text(
+                            'Meal totals: ${mealTotalDetails(_items)}',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        ],
+                        const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
+                          runSpacing: 6,
                           children: [
+                            if (!isNew && _items.isNotEmpty)
+                              OutlinedButton.icon(
+                                onPressed: canAnalyze ? _analyzeWithAi : null,
+                                icon: const Icon(Icons.auto_awesome_outlined),
+                                label: const Text('Re-analyze with AI'),
+                              ),
                             OutlinedButton(
                               onPressed: _busy ? null : _addFood,
                               child: const Text('Add food by name'),
@@ -1137,76 +1322,23 @@ class _MealEditorRouteState extends State<_MealEditorRoute> {
 
   Widget _itemCard(int index) {
     final item = _items[index];
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(item.name, style: Theme.of(context).textTheme.titleSmall),
-            Text(mealPortionText(item.portion) ?? 'Amount unknown'),
-            Text(mealNutrientDetails(item.nutrients)),
-            if (isAiMealEstimateSource(item.source)) const Text('AI estimate'),
-            if (item.source == 'nutrition-label')
-              const Text('Nutrition label values'),
-            if (item.labelPath != null) const Text('Label photo attached'),
-            if (item.reviewIssues.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 4,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Icon(
-                    Icons.warning_amber_rounded,
-                    size: 16,
-                    color: Theme.of(context).colorScheme.error,
-                  ),
-                  Text(
-                    'Needs review',
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                  ),
-                ],
-              ),
-              for (final issue in item.reviewIssues)
-                Text(
-                  mealNutritionIssueText(issue),
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                ),
-            ],
-            Wrap(
-              children: [
-                TextButton(
-                  onPressed: _busy ? null : () => _editFood(index),
-                  child: const Text('Edit food'),
-                ),
-                TextButton(
-                    onPressed: _busy ? null : () => _addLabel(index),
-                    child: const Text('Add label photo')),
-                if (widget.editor.library != null)
-                  TextButton(
-                      onPressed: _busy ? null : () => _saveFavoriteFood(item),
-                      child: const Text('Save as food')),
-                for (final (number, label) in item.labelPaths.indexed)
-                  TextButton(
-                    onPressed: _busy ? null : () => _enterLabel(index, label),
-                    child: Text('Label ${number + 1}'),
-                  ),
-                TextButton(
-                  onPressed: _busy
-                      ? null
-                      : () => setState(() => _items.removeAt(index)),
-                  child: const Text('Remove food'),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+    return InlineMealItemCard(
+      key: ValueKey(item.id ?? 'meal-item-$index'),
+      item: item,
+      enabled: !_busy && !_conflict,
+      onChanged: (updated) => setState(() {
+        _items[index] = updated;
+        _saveRequestId = null;
+      }),
+      onEditFull: () => _editFood(index),
+      onAddLabel: () => _addLabel(index),
+      onOpenLabel: (label) => _enterLabel(index, label),
+      onSaveFavorite:
+          widget.editor.library == null ? null : () => _saveFavoriteFood(item),
+      onRemove: () => setState(() {
+        _items.removeAt(index);
+        _saveRequestId = null;
+      }),
     );
   }
 }

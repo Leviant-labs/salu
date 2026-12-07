@@ -164,6 +164,7 @@ class HomeShell extends ConsumerStatefulWidget {
 
 class _HomeShellState extends ConsumerState<HomeShell> {
   late Future<bool> _setup;
+  bool _preparedInitialPlan = false;
 
   @override
   void initState() {
@@ -173,6 +174,25 @@ class _HomeShellState extends ConsumerState<HomeShell> {
 
   Future<bool> _loadSetup() async =>
       (await ref.read(planningProfileStoreProvider).load()).onboarded;
+
+  Future<void> _prepareInitialPlan(core.PlanningProfile profile) async {
+    final foods = ref.read(foodRepositoryProvider);
+    final docs = ref.read(documentStoreProvider);
+    final gate = ref.read(dataWriteGateProvider);
+    final weekStore = ref.read(weekPlanStoreProvider);
+    final recipes = await RecipeLibrary(foods, docs, gate: gate).load();
+    final week = core.startOfPlanWeek(DateTime.now());
+    final existing = await weekStore.load(week);
+    final prepared = const core.PlanService().prepareWeekPlan(
+      existing,
+      recipes,
+      profile,
+    );
+    if (prepared.meals.isNotEmpty) {
+      await weekStore.save(prepared);
+      _preparedInitialPlan = true;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -215,7 +235,9 @@ class _HomeShellState extends ConsumerState<HomeShell> {
           return OnboardingScreen(
             store: ref.read(planningProfileStoreProvider),
             onboardingStore: ref.read(onboardingStoreProvider),
+            gate: ref.read(dataWriteGateProvider),
             firstRun: true,
+            onPreparePlan: _prepareInitialPlan,
             openConnections: (ctx) =>
                 Navigator.of(ctx, rootNavigator: true).push<void>(
               MaterialPageRoute<void>(
@@ -224,9 +246,20 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 ),
               ),
             ),
-            onSaved: () => setState(() {
-              _setup = Future.value(true);
-            }),
+            onSaved: () {
+              ref.invalidate(planningProfileProvider);
+              final openPlan = _preparedInitialPlan &&
+                  navigationShell.route.branches.length > 2;
+              _preparedInitialPlan = false;
+              setState(() {
+                _setup = Future.value(true);
+              });
+              if (openPlan) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) navigationShell.goBranch(2);
+                });
+              }
+            },
           );
         }
         return _home(navigationShell);

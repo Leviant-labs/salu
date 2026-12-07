@@ -62,8 +62,8 @@ class RecipePlanning {
       [
         for (final recipe in recipes)
           if (recipeEligible(recipe,
-              exclusions: profile.preferences.exclusionItems,
-              strictAllergens: profile.preferences.allergenItems,
+              exclusions: profile.effectiveExclusions,
+              strictAllergens: profile.effectiveStrictAllergens,
               cookingLimit: cookingLimit))
             recipe,
       ];
@@ -75,8 +75,8 @@ class RecipePlanning {
     for (final recipe in recipes) {
       final reasons = recipeIneligibilityReasons(
         recipe,
-        exclusions: profile.preferences.exclusionItems,
-        strictAllergens: profile.preferences.allergenItems,
+        exclusions: profile.effectiveExclusions,
+        strictAllergens: profile.effectiveStrictAllergens,
         cookingLimit: cookingLimit,
       );
       if (reasons.isNotEmpty) {
@@ -104,6 +104,22 @@ class RecipePlanning {
         .firstMatch(request);
     return match == null ? null : int.parse(match[1]!);
   }
+
+  /// Prepares a ready-to-use week plan and reconciled shopping list locally.
+  WeekPlan prepareLocalWeek(
+    WeekPlan plan,
+    List<RecipeVersion> recipes,
+    PlanningProfile profile, {
+    Set<int> keepDays = const {},
+    int? cookingLimit,
+  }) =>
+      _planService.prepareWeekPlan(
+        plan,
+        recipes,
+        profile,
+        keepDays: keepDays,
+        cookingLimit: cookingLimit,
+      );
 
   Future<Map<MealPosition, PlannedMeal>> propose(
       WeekPlan plan,
@@ -150,6 +166,10 @@ Use valid portion bounds. When available, prefer the app's suggested portion for
             'request': request.request,
             'dislikes': profile.preferences.dislikeItems,
             'likes': profile.preferences.likes,
+            if (profile.dietaryRestrictions.isNotEmpty)
+              'dietaryRestrictions': [
+                for (final r in profile.dietaryRestrictions) r.label,
+              ],
             'editableSlots': [
               for (final slot in slots)
                 {
@@ -167,6 +187,8 @@ Use valid portion bounds. When available, prefer the app's suggested portion for
                   'minutes': recipe.prepMinutes,
                   'min': recipe.minServings,
                   'max': recipe.maxServings,
+                  if (recipe.mealTypes.isNotEmpty)
+                    'mealTypes': recipe.mealTypes.toList(),
                   if (profile.targets.isNotEmpty)
                     'preferredServings': rankRecipePortions(recipes: [
                       recipe
@@ -223,12 +245,17 @@ Use valid portion bounds. When available, prefer the app's suggested portion for
           .where(
               (slot) => slot.day == position.day && !result.containsKey(slot))
           .length;
+      final slotRecipes = [
+        for (final recipe in eligibleRecipes)
+          if (recipe.fitsMealSlot(position.slot.name)) recipe,
+      ];
+      final pool = slotRecipes.isNotEmpty ? slotRecipes : eligibleRecipes;
       final ranked = rankRecipePortions(
-          recipes: eligibleRecipes,
+          recipes: pool,
           uses: uses,
           dislikes: profile.preferences.dislikeItems,
-          exclusions: profile.preferences.exclusionItems,
-          strictAllergens: profile.preferences.allergenItems,
+          exclusions: profile.effectiveExclusions,
+          strictAllergens: profile.effectiveStrictAllergens,
           cookingLimit: limit,
           remaining: {
             for (final target in profile.targets.entries)

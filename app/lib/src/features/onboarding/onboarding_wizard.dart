@@ -14,6 +14,7 @@ class OnboardingWizard extends StatefulWidget {
     required this.store,
     required this.onCompleted,
     this.openConnections,
+    this.onPreparePlan,
     this.gate,
     super.key,
   });
@@ -21,6 +22,10 @@ class OnboardingWizard extends StatefulWidget {
   final OnboardingStore store;
   final VoidCallback onCompleted;
   final Future<void> Function(BuildContext)? openConnections;
+
+  /// Optional hook called after onboarding completes when the user opts to
+  /// prepare their initial weekly diet and shopping list right away.
+  final Future<void> Function(PlanningProfile profile)? onPreparePlan;
   final DataWriteGate? gate;
 
   @override
@@ -29,13 +34,16 @@ class OnboardingWizard extends StatefulWidget {
 
 class _OnboardingWizardState extends State<OnboardingWizard> {
   final _form = GlobalKey<FormState>();
-  final _goal = TextEditingController();
-  final _activity = TextEditingController();
   final _weight = TextEditingController();
+  final _targetWeight = TextEditingController();
+  final _height = TextEditingController();
+  final _age = TextEditingController();
+  final _goal = TextEditingController();
   final _likes = TextEditingController();
   final _dislikes = TextEditingController();
   final _exclusions = TextEditingController();
   final _allergens = TextEditingController();
+  final _medicalNotes = TextEditingController();
   final _energyTarget = TextEditingController();
   final _protein = TextEditingController();
   final _carbohydrate = TextEditingController();
@@ -43,7 +51,13 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
 
   late OnboardingController _controller;
   WeightUnit _unit = WeightUnit.kilograms;
+  BiologicalSex? _equationSex;
+  ActivityLevel? _activityLevel;
+  List<DietaryRestriction> _dietaryRestrictions = const [];
+  List<MedicalCondition> _medicalConditions = const [];
   bool _openingConnections = false;
+  bool _preparingPlan = false;
+  bool _preparePlan = true;
   String? _aiMessage;
 
   @override
@@ -69,14 +83,24 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
     if (!mounted) return;
     if (_controller.loaded) {
       _syncFields(_controller.draft.profile);
+      _maybePrefillTargetsIfEmpty();
     }
   }
 
   void _syncFields(PlanningProfile profile) {
-    _goal.text = profile.energyGoal;
-    _activity.text = profile.habitualActivity;
     _weight.text = formatProfileNumber(profile.startingWeight);
+    _targetWeight.text = formatProfileNumber(profile.targetWeight);
     _unit = profile.weightUnit;
+    _height.text = formatProfileNumber(profile.heightCm);
+    _age.text = profile.ageYears?.toString() ?? '';
+    _equationSex = profile.equationSex;
+    _activityLevel = profile.activityLevel;
+    _goal.text = profile.energyGoal;
+    _dietaryRestrictions = List<DietaryRestriction>.of(
+      profile.dietaryRestrictions,
+    );
+    _medicalConditions = List<MedicalCondition>.of(profile.medicalConditions);
+    _medicalNotes.text = profile.medicalNotes;
     _likes.text = profile.preferences.likes;
     _dislikes.text = profile.preferences.dislikes;
     _exclusions.text = profile.preferences.exclusions;
@@ -87,6 +111,41 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
     _fat.text = formatProfileNumber(profile.fatGrams);
   }
 
+  void _applyEstimate(TargetEstimateReady estimate) {
+    setState(() {
+      _energyTarget.text = formatProfileNumber(estimate.energyKcal);
+      _protein.text = formatProfileNumber(estimate.proteinGrams);
+      _carbohydrate.text = formatProfileNumber(estimate.carbohydrateGrams);
+      _fat.text = formatProfileNumber(estimate.fatGrams);
+    });
+  }
+
+  void _maybePrefillTargetsIfEmpty() {
+    if (_controller.draft.step != OnboardingStep.targets) return;
+    if (_energyTarget.text.trim().isNotEmpty ||
+        _protein.text.trim().isNotEmpty ||
+        _carbohydrate.text.trim().isNotEmpty ||
+        _fat.text.trim().isNotEmpty) {
+      return;
+    }
+    final outcome = estimateBaselineTargets(_controller.draft.profile);
+    if (outcome is TargetEstimateReady) {
+      _applyEstimate(outcome);
+    }
+  }
+
+  PlanningProfile _previewProfileForStats() {
+    final base = _controller.draft.profile;
+    return base.copyWith(
+      heightCm: parseProfileNumber(_height.text),
+      clearHeightCm: _height.text.trim().isEmpty,
+      ageYears: parseProfileAge(_age.text),
+      clearAgeYears: _age.text.trim().isEmpty,
+      equationSex: _equationSex,
+      clearEquationSex: _equationSex == null,
+    );
+  }
+
   PlanningProfile _profileForCurrentStep(OnboardingStep step) {
     final base = _controller.draft.profile;
     return switch (step) {
@@ -94,64 +153,51 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
       OnboardingStep.aiSetup ||
       OnboardingStep.review =>
         base,
-      OnboardingStep.goals => PlanningProfile(
-          startingWeight: base.startingWeight,
-          weightUnit: base.weightUnit,
-          energyGoal: _goal.text.trim(),
-          dailyEnergyKcal: base.dailyEnergyKcal,
-          proteinGrams: base.proteinGrams,
-          carbohydrateGrams: base.carbohydrateGrams,
-          fatGrams: base.fatGrams,
-          habitualActivity: _activity.text.trim(),
-          preferences: base.preferences,
-          onboarded: base.onboarded,
-        ),
-      OnboardingStep.startingPoint => PlanningProfile(
+      OnboardingStep.goals => base.copyWith(
           startingWeight: parseProfileNumber(_weight.text),
+          clearStartingWeight: _weight.text.trim().isEmpty,
+          targetWeight: parseProfileNumber(_targetWeight.text),
+          clearTargetWeight: _targetWeight.text.trim().isEmpty,
           weightUnit: _unit,
-          energyGoal: base.energyGoal,
-          dailyEnergyKcal: base.dailyEnergyKcal,
-          proteinGrams: base.proteinGrams,
-          carbohydrateGrams: base.carbohydrateGrams,
-          fatGrams: base.fatGrams,
-          habitualActivity: base.habitualActivity,
-          preferences: base.preferences,
-          onboarded: base.onboarded,
+          activityLevel: _activityLevel,
+          clearActivityLevel: _activityLevel == null,
+          habitualActivity: _activityLevel?.label ?? base.habitualActivity,
+          energyGoal: _goal.text.trim(),
         ),
-      OnboardingStep.preferences => PlanningProfile(
-          startingWeight: base.startingWeight,
-          weightUnit: base.weightUnit,
-          energyGoal: base.energyGoal,
-          dailyEnergyKcal: base.dailyEnergyKcal,
-          proteinGrams: base.proteinGrams,
-          carbohydrateGrams: base.carbohydrateGrams,
-          fatGrams: base.fatGrams,
-          habitualActivity: base.habitualActivity,
+      OnboardingStep.startingPoint => base.copyWith(
+          heightCm: parseProfileNumber(_height.text),
+          clearHeightCm: _height.text.trim().isEmpty,
+          ageYears: parseProfileAge(_age.text),
+          clearAgeYears: _age.text.trim().isEmpty,
+          equationSex: _equationSex,
+          clearEquationSex: _equationSex == null,
+        ),
+      OnboardingStep.preferences => base.copyWith(
+          dietaryRestrictions: _dietaryRestrictions,
+          medicalConditions: _medicalConditions,
+          medicalNotes: _medicalNotes.text.trim(),
           preferences: FoodPreferences(
             likes: _likes.text.trim(),
             dislikes: _dislikes.text.trim(),
             exclusions: _exclusions.text.trim(),
             strictAllergens: _allergens.text.trim(),
           ),
-          onboarded: base.onboarded,
         ),
-      OnboardingStep.targets => PlanningProfile(
-          startingWeight: base.startingWeight,
-          weightUnit: base.weightUnit,
-          energyGoal: base.energyGoal,
+      OnboardingStep.targets => base.copyWith(
           dailyEnergyKcal: parseProfileNumber(_energyTarget.text),
+          clearDailyEnergyKcal: _energyTarget.text.trim().isEmpty,
           proteinGrams: parseProfileNumber(_protein.text),
+          clearProteinGrams: _protein.text.trim().isEmpty,
           carbohydrateGrams: parseProfileNumber(_carbohydrate.text),
+          clearCarbohydrateGrams: _carbohydrate.text.trim().isEmpty,
           fatGrams: parseProfileNumber(_fat.text),
-          habitualActivity: base.habitualActivity,
-          preferences: base.preferences,
-          onboarded: base.onboarded,
+          clearFatGrams: _fat.text.trim().isEmpty,
         ),
     };
   }
 
   Future<void> _onNext() async {
-    if (_controller.busy) return;
+    if (_controller.busy || _preparingPlan) return;
     final formState = _form.currentState;
     if (formState != null && !formState.validate()) return;
     FocusScope.of(context).unfocus();
@@ -159,11 +205,12 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
     final profile = _profileForCurrentStep(step);
     if (await _controller.next(profile) && mounted) {
       _syncFields(_controller.draft.profile);
+      _maybePrefillTargetsIfEmpty();
     }
   }
 
   Future<void> _onBack() async {
-    if (_controller.busy) return;
+    if (_controller.busy || _preparingPlan) return;
     FocusScope.of(context).unfocus();
     if (await _controller.back() && mounted) {
       _syncFields(_controller.draft.profile);
@@ -171,23 +218,34 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
   }
 
   Future<void> _onSkipStep() async {
-    if (_controller.busy) return;
+    if (_controller.busy || _preparingPlan) return;
     FocusScope.of(context).unfocus();
     if (await _controller.skipStep() && mounted) {
       _syncFields(_controller.draft.profile);
+      _maybePrefillTargetsIfEmpty();
     }
   }
 
   Future<void> _onFinish() async {
-    if (_controller.busy) return;
+    if (_controller.busy || _preparingPlan) return;
     FocusScope.of(context).unfocus();
-    if (await _controller.finish() && mounted) {
-      widget.onCompleted();
+    final profileSnapshot = _controller.draft.profile.copyWith(onboarded: true);
+    if (!await _controller.finish() || !mounted) return;
+    if (_preparePlan && widget.onPreparePlan != null) {
+      setState(() => _preparingPlan = true);
+      try {
+        await widget.onPreparePlan!(profileSnapshot);
+      } catch (_) {
+        // Non-fatal: the user can still prepare the plan on the Plan screen.
+      } finally {
+        if (mounted) setState(() => _preparingPlan = false);
+      }
     }
+    if (mounted) widget.onCompleted();
   }
 
   Future<void> _onSkipSetup() async {
-    if (_controller.busy) return;
+    if (_controller.busy || _preparingPlan) return;
     FocusScope.of(context).unfocus();
     if (await _controller.skipSetup() && mounted) {
       widget.onCompleted();
@@ -220,17 +278,32 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
   Widget _buildPage(OnboardingStep step, bool busy) => switch (step) {
         OnboardingStep.welcome => const WelcomeOnboardingPage(),
         OnboardingStep.goals => GoalsOnboardingPage(
+            weightController: _weight,
+            targetWeightController: _targetWeight,
+            unit: _unit,
+            onUnitChanged: (unit) => setState(() => _unit = unit),
+            activityLevel: _activityLevel,
+            onActivityLevelChanged: (level) =>
+                setState(() => _activityLevel = level),
             goalController: _goal,
-            activityController: _activity,
             enabled: !busy,
           ),
         OnboardingStep.startingPoint => StartingPointOnboardingPage(
-            weightController: _weight,
-            unit: _unit,
-            onUnitChanged: (unit) => setState(() => _unit = unit),
+            heightController: _height,
+            ageController: _age,
+            equationSex: _equationSex,
+            onEquationSexChanged: (sex) => setState(() => _equationSex = sex),
+            previewProfile: _previewProfileForStats,
             enabled: !busy,
           ),
         OnboardingStep.preferences => PreferencesOnboardingPage(
+            dietaryRestrictions: _dietaryRestrictions,
+            onDietaryRestrictionsChanged: (value) =>
+                setState(() => _dietaryRestrictions = value),
+            medicalConditions: _medicalConditions,
+            onMedicalConditionsChanged: (value) =>
+                setState(() => _medicalConditions = value),
+            medicalNotesController: _medicalNotes,
             likesController: _likes,
             dislikesController: _dislikes,
             exclusionsController: _exclusions,
@@ -238,10 +311,12 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
             enabled: !busy,
           ),
         OnboardingStep.targets => TargetsOnboardingPage(
+            profile: _controller.draft.profile,
             energyTargetController: _energyTarget,
             proteinController: _protein,
             carbohydrateController: _carbohydrate,
             fatController: _fat,
+            onApplyEstimate: _applyEstimate,
             enabled: !busy,
           ),
         OnboardingStep.aiSetup => AiSetupOnboardingPage(
@@ -251,21 +326,29 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
             statusMessage: _aiMessage,
             onOpenConnections: _onOpenConnections,
           ),
-        OnboardingStep.review =>
-          ReviewOnboardingPage(profile: _controller.draft.profile),
+        OnboardingStep.review => ReviewOnboardingPage(
+            profile: _controller.draft.profile,
+            preparePlan: _preparePlan,
+            canPreparePlan: widget.onPreparePlan != null,
+            onPreparePlanChanged: (value) =>
+                setState(() => _preparePlan = value),
+          ),
       };
 
   @override
   void dispose() {
     _controller.dispose();
     for (final controller in [
-      _goal,
-      _activity,
       _weight,
+      _targetWeight,
+      _height,
+      _age,
+      _goal,
       _likes,
       _dislikes,
       _exclusions,
       _allergens,
+      _medicalNotes,
       _energyTarget,
       _protein,
       _carbohydrate,
@@ -282,7 +365,7 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
       listenable: _controller,
       builder: (context, _) {
         final step = _controller.draft.step;
-        final busy = _controller.busy;
+        final busy = _controller.busy || _preparingPlan;
         final error = _controller.error;
         final totalSteps = OnboardingStep.values.length;
         final theme = Theme.of(context);
@@ -412,7 +495,15 @@ class _OnboardingWizardState extends State<OnboardingWizard> {
                                       if (step == OnboardingStep.review)
                                         SaluTactileButton(
                                           onPressed: busy ? null : _onFinish,
-                                          child: const Text('Finish setup'),
+                                          child: Text(
+                                            _preparingPlan
+                                                ? 'Preparing plan…'
+                                                : _preparePlan &&
+                                                        widget.onPreparePlan !=
+                                                            null
+                                                    ? 'Finish & view plan'
+                                                    : 'Finish setup',
+                                          ),
                                         )
                                       else
                                         SaluTactileButton(

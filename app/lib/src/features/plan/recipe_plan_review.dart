@@ -112,16 +112,41 @@ String _difference(double delta, String unit) => delta.abs() < .01
     ? ' (on target)'
     : ' (${displayAmount(delta.abs())} $unit ${delta < 0 ? 'below' : 'above'})';
 
+String _recipeMacroLine(RecipeVersion recipe, double servings) {
+  final totals = recipe.forServings(servings);
+  final kcal = totals[NutrientKey.energyKcal]?.amount;
+  final protein = totals[NutrientKey.proteinG]?.amount;
+  final carbs = totals[NutrientKey.carbohydrateG]?.amount;
+  final fat = totals[NutrientKey.fatG]?.amount;
+  final parts = <String>[
+    if (kcal != null) '${kcal.round()} kcal',
+    if (protein != null) 'P ${protein.round()}g',
+    if (carbs != null) 'C ${carbs.round()}g',
+    if (fat != null) 'F ${fat.round()}g',
+  ];
+  return parts.isEmpty ? '${recipe.prepMinutes} min' : parts.join(' · ');
+}
+
 Future<({PlannedMeal? meal})?> chooseRecipe(
   BuildContext context,
   List<RecipeVersion> recipes,
   PlannedMeal? current, {
+  MealSlot? slot,
   Map<RecipeVersion, List<String>> ineligibleReasons = const {},
   List<String> currentConflictReasons = const [],
   VoidCallback? onEditPreferences,
 }) async {
+  final ordered = List<RecipeVersion>.of(recipes);
+  if (slot != null) {
+    ordered.sort((a, b) {
+      final aFits = a.fitsMealSlot(slot.name) ? 0 : 1;
+      final bFits = b.fitsMealSlot(slot.name) ? 0 : 1;
+      if (aFits != bFits) return aFits.compareTo(bFits);
+      return a.name.compareTo(b.name);
+    });
+  }
   var selected =
-      recipes.where((recipe) => recipe.key == current?.recipeKey).firstOrNull;
+      ordered.where((recipe) => recipe.key == current?.recipeKey).firstOrNull;
   var portions = current?.servings ?? 1.0;
   var pinned = current?.pinned ?? false;
   var manual = current != null && current.recipeKey == null;
@@ -130,7 +155,9 @@ Future<({PlannedMeal? meal})?> chooseRecipe(
     context: context,
     builder: (context) => StatefulBuilder(
         builder: (context, refresh) => AlertDialog(
-              title: const Text('Choose a recipe'),
+              title: Text(
+                slot == null ? 'Meal options' : '${slot.label} options',
+              ),
               scrollable: true,
               content: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -153,10 +180,11 @@ Future<({PlannedMeal? meal})?> chooseRecipe(
                       ),
                       const SizedBox(height: 8),
                     ],
-                    if (recipes.isEmpty)
+                    if (ordered.isEmpty)
                       const Text(
-                          'No resolved recipes meet your current exclusions.'),
+                          'No resolved recipes meet your current restrictions and exclusions.'),
                     SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
                         value: manual,
                         title: const Text('Use a manual meal note'),
                         onChanged: (value) => refresh(() => manual = value)),
@@ -171,13 +199,13 @@ Future<({PlannedMeal? meal})?> chooseRecipe(
                     if (manual)
                       const Text(
                           'Notes appear on the schedule, but don’t produce nutrition or groceries.'),
-                    if (!manual && recipes.isNotEmpty)
+                    if (!manual && ordered.isNotEmpty) ...[
                       DropdownButton<RecipeVersion>(
                           value: selected,
                           isExpanded: true,
                           hint: const Text('Select a recipe'),
                           items: [
-                            for (final recipe in recipes)
+                            for (final recipe in ordered)
                               DropdownMenuItem(
                                   value: recipe,
                                   child: Text(recipe.name,
@@ -187,10 +215,87 @@ Future<({PlannedMeal? meal})?> chooseRecipe(
                                 selected = value;
                                 portions = 1;
                               })),
+                      const SizedBox(height: 8),
+                      Text(
+                        'Tap an option to swap',
+                        style: Theme.of(context).textTheme.labelMedium,
+                      ),
+                      const SizedBox(height: 6),
+                      for (final recipe in ordered.take(6))
+                        Card(
+                          margin: const EdgeInsets.only(bottom: 6),
+                          color: selected?.key == recipe.key
+                              ? Theme.of(context).colorScheme.primaryContainer
+                              : null,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(16),
+                            onTap: () => refresh(() {
+                              selected = recipe;
+                              portions = portions
+                                  .clamp(recipe.minServings, recipe.maxServings)
+                                  .toDouble();
+                            }),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              child: Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          recipe.name,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .titleSmall,
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          '${recipe.prepMinutes} min · ${_recipeMacroLine(recipe, 1)}',
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .bodySmall,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (selected?.key == recipe.key)
+                                    const Icon(Icons.check_circle, size: 18),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
                     if (!manual && selected != null) ...[
+                      const SizedBox(height: 8),
                       for (final recipe in [selected!]) ...[
-                        Text(recipe.method),
-                        Text('Portions: ${displayAmount(portions)} servings'),
+                        Text(recipe.method,
+                            style: Theme.of(context).textTheme.bodySmall),
+                        const SizedBox(height: 6),
+                        Text(
+                          'Portion: ${displayAmount(portions)} servings · ${_recipeMacroLine(recipe, portions)}',
+                          style: Theme.of(context).textTheme.labelLarge,
+                        ),
+                        const SizedBox(height: 4),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: [
+                            for (final preset in const [0.5, 1.0, 1.5, 2.0])
+                              if (recipe.accepts(preset))
+                                ChoiceChip(
+                                  label: Text('${displayAmount(preset)}×'),
+                                  selected: (portions - preset).abs() < 0.01,
+                                  onSelected: (_) =>
+                                      refresh(() => portions = preset),
+                                ),
+                          ],
+                        ),
                         if (recipe.maxServings > recipe.minServings)
                           Slider(
                               min: recipe.minServings,
@@ -207,13 +312,14 @@ Future<({PlannedMeal? meal})?> chooseRecipe(
                       ],
                     ],
                     CheckboxListTile(
+                        contentPadding: EdgeInsets.zero,
                         value: pinned,
                         title: const Text('Pin this slot'),
                         onChanged: (value) =>
                             refresh(() => pinned = value ?? false)),
                     if (ineligibleReasons.isNotEmpty) ...[
                       const SizedBox(height: 8),
-                      if (recipes.isEmpty)
+                      if (ordered.isEmpty)
                         for (final entry in ineligibleReasons.entries)
                           Padding(
                             padding: const EdgeInsets.only(bottom: 4),

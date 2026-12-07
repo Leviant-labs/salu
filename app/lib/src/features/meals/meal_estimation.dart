@@ -33,6 +33,51 @@ class ActiveMealEstimates extends ValueNotifier<Set<String>> {
   }
 }
 
+/// Inline AI analysis result for a meal draft (photo and/or text).
+typedef MealDraftAnalysis = ({
+  String? description,
+  List<PhotoMealItem> items,
+});
+
+/// Analyzes a meal photo and/or description in-place so the user can review
+/// and edit the generated description, portions, calories, and macros before
+/// saving.
+Future<MealDraftAnalysis> analyzeMealDraft({
+  required String caption,
+  required String? photoPath,
+  required SaluAssistant assistant,
+  required ManagedMediaStore media,
+  required String Function() newId,
+  OperationFence? fence,
+  String? requestId,
+}) async {
+  final epoch = fence?.capture();
+  final response = await assistant.ask(
+    instructions: mealEstimateInstructions,
+    prompt: mealEstimatePrompt(caption),
+    images: [
+      if (photoPath case final path?)
+        await encodeMealUpload(path, media: media),
+    ],
+    task: InferenceTask.mealPhoto,
+    requestId: requestId,
+  );
+  if (fence != null && epoch != null && !fence.isCurrent(epoch)) {
+    throw const SaluAssistantException(
+      SaluAssistantErrorCode.connectionChanged,
+    );
+  }
+  final rawProvenance = await assistant.activeProviderProvenance;
+  final provenance = (rawProvenance == null || rawProvenance.trim().isEmpty)
+      ? defaultMealEstimateProvenance
+      : '${rawProvenance.trim()}-meal-estimate';
+  final items = parseMealEstimate(response, provenance: provenance)
+      .map((item) => item.copyWith(id: newId()))
+      .toList();
+  final description = parseMealDescription(response);
+  return (description: description, items: items);
+}
+
 /// Runs only after an explicit request. A pending row never schedules a future
 /// upload: after process death it is simply available for a manual retry.
 Future<void> estimateSavedMeal({
@@ -53,6 +98,7 @@ Future<void> estimateSavedMeal({
   final epoch = fence?.capture();
   try {
     var items = const <PhotoMealItem>[];
+    String? description;
     String? errorCode;
     try {
       final response = await assistant.ask(
@@ -72,6 +118,7 @@ Future<void> estimateSavedMeal({
       items = parseMealEstimate(response, provenance: provenance)
           .map((item) => item.copyWith(id: newId()))
           .toList();
+      description = parseMealDescription(response);
     } on SaluAssistantException catch (error) {
       errorCode = error.code.name;
     } on FormatException {
@@ -80,6 +127,9 @@ Future<void> estimateSavedMeal({
       errorCode = SaluAssistantErrorCode.serviceUnavailable.name;
     }
     final updated = meal.copyWith(
+      caption: meal.caption.isEmpty && description != null
+          ? description
+          : meal.caption,
       items: items,
       estimateStatus: items.isEmpty
           ? MealEstimateStatus.unavailable

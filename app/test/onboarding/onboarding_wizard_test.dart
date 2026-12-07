@@ -68,15 +68,19 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Step 1 of 7'), findsOneWidget);
-    expect(find.text('Starting weight'), findsNothing);
+    expect(find.text('Current weight'), findsNothing);
 
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
     expect(find.text('Step 2 of 7'), findsOneWidget);
 
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Declared energy goal (optional)'),
-      'Steady energy',
+      find.widgetWithText(TextFormField, 'Current weight'),
+      '78',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Target weight'),
+      '72',
     );
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
@@ -88,14 +92,11 @@ void main() {
     expect(
       tester
           .widget<TextFormField>(
-            find.widgetWithText(
-              TextFormField,
-              'Declared energy goal (optional)',
-            ),
+            find.widgetWithText(TextFormField, 'Target weight'),
           )
           .controller
           ?.text,
-      'Steady energy',
+      '72',
     );
 
     await tester.tap(find.text('Back'));
@@ -103,19 +104,22 @@ void main() {
     expect(find.text('Step 1 of 7'), findsOneWidget);
   });
 
-  testWidgets('walks through all seven pages and completes on Review',
+  testWidgets(
+      'walks through target weight, restrictions/allergies/medical, auto-calculated targets, and prepared plan',
       (tester) async {
     final db = AppDatabase.memory();
     addTearDown(db.close);
     final docs = LocalDocumentStore(db);
     final store = OnboardingStore(docs);
     var completed = 0;
+    PlanningProfile? preparedProfile;
 
     await tester.pumpWidget(
       MaterialApp(
         home: OnboardingWizard(
           store: store,
           onCompleted: () => completed++,
+          onPreparePlan: (profile) async => preparedProfile = profile,
         ),
       ),
     );
@@ -127,62 +131,67 @@ void main() {
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    // 2. Goals
+    // 2. Weight & Target Weight
     expect(find.text('Step 2 of 7'), findsOneWidget);
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Declared energy goal (optional)'),
-      'Feel better',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Usual activity (optional)'),
-      'Daily walks',
-    );
-    await tester.tap(find.text('Next'));
-    await tester.pumpAndSettle();
-
-    // 3. Starting point
-    expect(find.text('Step 3 of 7'), findsOneWidget);
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Starting weight'),
+      find.widgetWithText(TextFormField, 'Current weight'),
       '75,5',
     );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Target weight'),
+      '70',
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Lose 5.5 kg'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Moderately active'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    // 4. Preferences
+    // 3. Body stats for auto-calculated estimate
+    expect(find.text('Step 3 of 7'), findsOneWidget);
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Height'),
+      '175',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Age'),
+      '30',
+    );
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Male'));
+    await tester.pumpAndSettle();
+    expect(find.text('Estimated starting target'), findsOneWidget);
+    await tester.tap(find.text('Next'));
+    await tester.pumpAndSettle();
+
+    // 4. Restrictions, allergies & medical conditions
     expect(find.text('Step 4 of 7'), findsOneWidget);
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Likes'),
-      'Oats',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Dislikes'),
-      'Mushrooms',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Must exclude'),
-      'Sesame',
-    );
-    await tester.enterText(
-      find.widgetWithText(TextFormField, 'Strict allergies (optional)'),
-      'Peanut',
-    );
+    await tester.tap(find.widgetWithText(FilterChip, 'Vegetarian'));
+    await tester.pumpAndSettle();
+    final coeliacChip = find.widgetWithText(FilterChip, 'Coeliac disease');
+    await tester.ensureVisible(coeliacChip);
+    await tester.tap(coeliacChip);
+    await tester.pumpAndSettle();
+    final likesField = find.widgetWithText(TextFormField, 'Likes');
+    await tester.ensureVisible(likesField);
+    await tester.enterText(likesField, 'Oats');
+    final allergensField =
+        find.widgetWithText(TextFormField, 'Strict allergies (optional)');
+    await tester.ensureVisible(allergensField);
+    await tester.enterText(allergensField, 'Peanut');
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    // 5. Targets
+    // 5. Auto-calculated editable targets (pre-filled automatically)
     expect(find.text('Step 5 of 7'), findsOneWidget);
+    expect(find.textContaining('Suggested estimate'), findsOneWidget);
+    final kcalField =
+        find.widgetWithText(TextFormField, 'Daily calorie target (optional)');
     expect(
-      find.textContaining('No automatic targets are calculated'),
-      findsOneWidget,
+      tester.widget<TextFormField>(kcalField).controller?.text,
+      isNotEmpty,
     );
-    await tester.enterText(
-      find.widgetWithText(
-        TextFormField,
-        'Declared daily energy target (optional)',
-      ),
-      '2100',
-    );
+    await tester.enterText(kcalField, '2100');
     await tester.enterText(
       find.widgetWithText(TextFormField, 'Protein'),
       '120',
@@ -193,34 +202,39 @@ void main() {
     // 6. AI setup
     expect(find.text('Step 6 of 7'), findsOneWidget);
     expect(
-      find.textContaining('never authorizes meal or photo uploads'),
+      find.textContaining('never authorizes automatic uploads'),
       findsOneWidget,
     );
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    // 7. Review
+    // 7. Review + prepared diet toggle
     expect(find.text('Step 7 of 7'), findsOneWidget);
     expect(find.text('Review your setup'), findsOneWidget);
-    expect(find.textContaining('75.5 kg'), findsOneWidget);
-    expect(find.textContaining('Feel better'), findsOneWidget);
-    expect(find.textContaining('Daily walks'), findsOneWidget);
-    expect(find.textContaining('2100 kcal'), findsOneWidget);
-    expect(find.textContaining('Oats'), findsOneWidget);
+    expect(find.textContaining('75.5 kg → 70 kg'), findsOneWidget);
+    expect(find.textContaining('Vegetarian'), findsOneWidget);
+    expect(find.textContaining('Coeliac disease'), findsOneWidget);
+    expect(find.textContaining('2100 kcal/day'), findsOneWidget);
     expect(find.textContaining('Peanut'), findsOneWidget);
 
-    await tester.tap(find.text('Finish setup'));
+    await tester.tap(find.text('Finish & view plan'));
     await tester.pumpAndSettle();
 
     expect(completed, 1);
+    expect(preparedProfile, isNotNull);
     expect(await docs.read('onboarding-draft'), isNull);
     final saved = await docs.read('planning-profile');
     expect(saved, isNotNull);
     final profile = PlanningProfile.fromJson(saved!.data);
     expect(profile.onboarded, isTrue);
     expect(profile.startingWeight, 75.5);
-    expect(profile.energyGoal, 'Feel better');
-    expect(profile.habitualActivity, 'Daily walks');
+    expect(profile.targetWeight, 70);
+    expect(profile.heightCm, 175);
+    expect(profile.ageYears, 30);
+    expect(profile.equationSex, BiologicalSex.male);
+    expect(profile.activityLevel, ActivityLevel.moderate);
+    expect(profile.dietaryRestrictions, [DietaryRestriction.vegetarian]);
+    expect(profile.medicalConditions, [MedicalCondition.coeliac]);
     expect(profile.dailyEnergyKcal, 2100);
     expect(profile.proteinGrams, 120);
     expect(profile.preferences.likes, 'Oats');
@@ -240,14 +254,18 @@ void main() {
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Declared energy goal (optional)'),
-      'Build stamina',
+      find.widgetWithText(TextFormField, 'Current weight'),
+      '68',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Target weight'),
+      '64',
     );
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Starting weight'),
-      '68',
+      find.widgetWithText(TextFormField, 'Height'),
+      '170',
     );
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
@@ -271,11 +289,11 @@ void main() {
     expect(
       tester
           .widget<TextFormField>(
-            find.widgetWithText(TextFormField, 'Starting weight'),
+            find.widgetWithText(TextFormField, 'Height'),
           )
           .controller
           ?.text,
-      '68',
+      '170',
     );
 
     await tester.tap(find.text('Back'));
@@ -284,14 +302,11 @@ void main() {
     expect(
       tester
           .widget<TextFormField>(
-            find.widgetWithText(
-              TextFormField,
-              'Declared energy goal (optional)',
-            ),
+            find.widgetWithText(TextFormField, 'Target weight'),
           )
           .controller
           ?.text,
-      'Build stamina',
+      '64',
     );
   });
 
@@ -303,7 +318,7 @@ void main() {
     final store = OnboardingStore(LocalDocumentStore(db));
     await store.save(
       const OnboardingDraft(
-        step: OnboardingStep.startingPoint,
+        step: OnboardingStep.goals,
         profile: PlanningProfile(startingWeight: 70),
       ),
     );
@@ -313,22 +328,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Step 3 of 7'), findsOneWidget);
+    expect(find.text('Step 2 of 7'), findsOneWidget);
 
     for (final invalid in ['abc', '-5', '0', 'Infinity']) {
       await tester.enterText(
-        find.widgetWithText(TextFormField, 'Starting weight'),
+        find.widgetWithText(TextFormField, 'Current weight'),
         invalid,
       );
       await tester.tap(find.text('Next'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Step 3 of 7'), findsOneWidget);
+      expect(find.text('Step 2 of 7'), findsOneWidget);
       expect(find.text('Enter a number greater than zero.'), findsOneWidget);
       expect(
         tester
             .widget<TextFormField>(
-              find.widgetWithText(TextFormField, 'Starting weight'),
+              find.widgetWithText(TextFormField, 'Current weight'),
             )
             .controller
             ?.text,
@@ -338,13 +353,13 @@ void main() {
 
     // Clearing a previously entered optional number sets it back to null.
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Starting weight'),
+      find.widgetWithText(TextFormField, 'Current weight'),
       '',
     );
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Step 4 of 7'), findsOneWidget);
+    expect(find.text('Step 3 of 7'), findsOneWidget);
     final reloaded = await store.load();
     expect(reloaded.profile.startingWeight, isNull);
   });
@@ -355,7 +370,7 @@ void main() {
     addTearDown(db.close);
     final store = OnboardingStore(LocalDocumentStore(db));
     await store.save(
-      const OnboardingDraft(step: OnboardingStep.startingPoint),
+      const OnboardingDraft(step: OnboardingStep.goals),
     );
 
     await tester.pumpWidget(
@@ -364,7 +379,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.enterText(
-      find.widgetWithText(TextFormField, 'Starting weight'),
+      find.widgetWithText(TextFormField, 'Current weight'),
       '73.5',
     );
 
@@ -380,7 +395,7 @@ void main() {
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Step 3 of 7'), findsOneWidget);
+    expect(find.text('Step 2 of 7'), findsOneWidget);
     expect(
       find.text('Could not save progress. Your answers are still here.'),
       findsOneWidget,
@@ -388,7 +403,7 @@ void main() {
     expect(
       tester
           .widget<TextFormField>(
-            find.widgetWithText(TextFormField, 'Starting weight'),
+            find.widgetWithText(TextFormField, 'Current weight'),
           )
           .controller
           ?.text,
@@ -406,7 +421,7 @@ void main() {
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Step 3 of 7'), findsOneWidget);
+    expect(find.text('Step 2 of 7'), findsOneWidget);
     expect(
       find.text('Setup changed. Reopen the latest step and try again.'),
       findsOneWidget,
@@ -414,7 +429,7 @@ void main() {
     expect(
       tester
           .widget<TextFormField>(
-            find.widgetWithText(TextFormField, 'Starting weight'),
+            find.widgetWithText(TextFormField, 'Current weight'),
           )
           .controller
           ?.text,
@@ -648,7 +663,7 @@ void main() {
     await tester.enterText(
       find.widgetWithText(
         TextFormField,
-        'Declared daily energy target (optional)',
+        'Daily calorie target (optional)',
       ),
       '',
     );
@@ -665,6 +680,46 @@ void main() {
     expect(reloaded.profile.proteinGrams, isNull);
     expect(reloaded.profile.carbohydrateGrams, 240);
     expect(reloaded.profile.fatGrams, 70);
+  });
+
+  testWidgets(
+      'medical safeguard pauses auto-calculated targets on the Targets page',
+      (tester) async {
+    final db = AppDatabase.memory();
+    addTearDown(db.close);
+    final store = OnboardingStore(LocalDocumentStore(db));
+    await store.save(
+      const OnboardingDraft(
+        step: OnboardingStep.targets,
+        profile: PlanningProfile(
+          startingWeight: 80,
+          targetWeight: 72,
+          heightCm: 175,
+          ageYears: 35,
+          equationSex: BiologicalSex.male,
+          medicalConditions: [MedicalCondition.diabetes],
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(home: OnboardingWizard(store: store, onCompleted: () {})),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Automatic targets are paused'), findsOneWidget);
+    expect(
+      tester
+          .widget<TextFormField>(
+            find.widgetWithText(
+              TextFormField,
+              'Daily calorie target (optional)',
+            ),
+          )
+          .controller
+          ?.text,
+      isEmpty,
+    );
   });
 
   testWidgets(

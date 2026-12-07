@@ -34,13 +34,45 @@ class _MealItemFormState extends State<_MealItemForm> {
   late final _amount = TextEditingController(
     text: widget.item?.portion?.amount.toString() ?? '',
   );
+  late final _kcal = TextEditingController(
+    text: _initialNutrient(NutrientKey.energyKcal),
+  );
+  late final _protein = TextEditingController(
+    text: _initialNutrient(NutrientKey.proteinG),
+  );
+  late final _carbs = TextEditingController(
+    text: _initialNutrient(NutrientKey.carbohydrateG),
+  );
+  late final _fat = TextEditingController(
+    text: _initialNutrient(NutrientKey.fatG),
+  );
   late MealUnit _unit = widget.item?.portion?.unit ?? MealUnit.grams;
+
+  String _initialNutrient(NutrientKey key) {
+    final value = widget.item?.nutrients[key];
+    return value != null && value.isKnown
+        ? mealNumberText(value.numericValue!)
+        : '';
+  }
 
   @override
   void dispose() {
     _name.dispose();
     _amount.dispose();
+    _kcal.dispose();
+    _protein.dispose();
+    _carbs.dispose();
+    _fat.dispose();
     super.dispose();
+  }
+
+  String? _optionalNonNegativeError(String? value) {
+    if (value == null || value.trim().isEmpty) return null;
+    final parsed = mealNumber(value);
+    if (parsed == null || parsed < 0 || !parsed.isFinite) {
+      return 'Enter zero or a positive number.';
+    }
+    return null;
   }
 
   void _apply() {
@@ -50,13 +82,47 @@ class _MealItemFormState extends State<_MealItemForm> {
     final name = _name.text.trim();
     final item = widget.item;
     final food = widget.food;
-    Navigator.of(context).pop(
-      food != null
-          ? catalogueMealItem(food, portion)
-          : item != null
-              ? reviseMealItem(item, name, portion)
-              : PhotoMealItem(name: name, portion: portion),
-    );
+    if (food != null) {
+      Navigator.of(context).pop(catalogueMealItem(food, portion));
+      return;
+    }
+    var next = item != null
+        ? reviseMealItem(item, name, portion)
+        : PhotoMealItem(name: name, portion: portion);
+
+    final edits = <NutrientKey, TextEditingController>{
+      NutrientKey.energyKcal: _kcal,
+      NutrientKey.proteinG: _protein,
+      NutrientKey.carbohydrateG: _carbs,
+      NutrientKey.fatG: _fat,
+    };
+    final values = Map<NutrientKey, NutrientValue>.of(next.nutrients.values);
+    var changedNutrients = false;
+    for (final entry in edits.entries) {
+      final raw = entry.value.text.trim();
+      final before = _initialNutrient(entry.key);
+      if (raw == before && item != null) continue;
+      changedNutrients = true;
+      if (raw.isEmpty) {
+        values.remove(entry.key);
+      } else {
+        final parsed = mealNumber(raw);
+        if (parsed != null && parsed >= 0) {
+          values[entry.key] = NutrientReported(parsed);
+        }
+      }
+    }
+    if (changedNutrients) {
+      final screened = screenNutrition(
+        NutrientProfile(values),
+        portion: portion,
+      );
+      next = next.copyWith(
+        nutrients: screened.profile,
+        reviewIssues: screened.issues,
+      );
+    }
+    Navigator.of(context).pop(next);
   }
 
   @override
@@ -97,13 +163,59 @@ class _MealItemFormState extends State<_MealItemForm> {
                 unit: _unit,
                 onChanged: (unit) => setState(() => _unit = unit),
               ),
+              if (widget.food == null) ...[
+                const SizedBox(height: 10),
+                TextFormField(
+                  controller: _kcal,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Calories (optional)',
+                    suffixText: 'kcal',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _protein,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Protein (optional)',
+                    suffixText: 'g',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _carbs,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Carbs (optional)',
+                    suffixText: 'g',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _fat,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Fat (optional)',
+                    suffixText: 'g',
+                  ),
+                  validator: _optionalNonNegativeError,
+                ),
+              ],
               const SizedBox(height: 8),
               Text(switch ((widget.item, widget.food)) {
                 (final item?, _) when item.labelPath != null =>
                   'Changing the food name clears its previous nutrition and label link.',
                 (_, final food?) =>
                   'Catalogue: ${food.source.dataset}. Nutrition needs an amount that can be converted to grams.',
-                _ => 'Leave the amount blank if you don’t know it.',
+                _ => 'Leave fields blank if you don’t know them.',
               }),
             ],
           ),

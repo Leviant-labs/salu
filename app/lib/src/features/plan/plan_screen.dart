@@ -3,6 +3,7 @@ import 'package:salu_core/salu_core.dart' hide MealSlot;
 
 import '../../assistant/assistant.dart';
 import '../onboarding/onboarding_screen.dart';
+import '../../theme/glass_surface.dart';
 import '../../theme/tactile_controls.dart';
 import '../onboarding/planning_profile.dart';
 import 'plan_controller.dart';
@@ -151,6 +152,7 @@ class _PlanScreenState extends State<PlanScreen> {
         context,
         planner.eligible(latest.values, profile),
         saved,
+        slot: position.slot,
         ineligibleReasons: planner.ineligibilityReasons(latest.values, profile),
         currentConflictReasons: currentConflicts,
         onEditPreferences: _editPreferences,
@@ -248,6 +250,77 @@ class _PlanScreenState extends State<PlanScreen> {
               )),
     );
     if (mounted) await _loadProfile();
+  }
+
+  Future<void> _prepareWeekNow() async {
+    final plan = _plan;
+    final planner = widget.recipePlanning;
+    if (plan == null || planner == null || _busy) return;
+    _controller.setDrafting(true);
+    List<PinnedMealConflict>? pinnedConflictsToReport;
+    ({
+      Map<RecipeVersion, List<String>> excluded,
+      List<String> unresolved,
+    })? emptyReport;
+    try {
+      final profile = await _profiles.load();
+      final recipes = await planner.library.load();
+      if (!mounted || !identical(plan, _plan)) return;
+      _controller.updateRecipes(recipes);
+      final byKey = {for (final recipe in recipes) recipe.key: recipe};
+      final conflicts = findPinnedConflicts(plan, byKey, profile);
+      if (conflicts.isNotEmpty) {
+        pinnedConflictsToReport = conflicts;
+      } else {
+        final prepared = planner.prepareLocalWeek(plan, recipes, profile);
+        final changedSlots = <MealPosition>{
+          for (final entry in prepared.meals.entries)
+            if (plan.meals[entry.key]?.recipeKey != entry.value.recipeKey ||
+                plan.meals[entry.key]?.servings != entry.value.servings)
+              entry.key,
+        };
+        if (changedSlots.isEmpty) {
+          final latest = <String, RecipeVersion>{};
+          for (final recipe in recipes) {
+            if ((latest[recipe.id]?.version ?? 0) < recipe.version) {
+              latest[recipe.id] = recipe;
+            }
+          }
+          final excluded = planner.ineligibilityReasons(latest.values, profile);
+          final unresolved =
+              resolveStrictAllergens(profile.effectiveStrictAllergens)
+                  .unresolved;
+          if (excluded.isNotEmpty || unresolved.isNotEmpty) {
+            emptyReport = (excluded: excluded, unresolved: unresolved);
+          } else {
+            _notify('Your week is already filled.');
+          }
+        } else {
+          await _save(prepared);
+          if (mounted) {
+            _notify(
+              'Prepared ${changedSlots.length} meals and ${prepared.groceries.length} shopping list items.',
+            );
+          }
+        }
+      }
+    } catch (_) {
+      if (mounted) {
+        _notify('Could not prepare this week’s diet. Try again.');
+      }
+    } finally {
+      if (mounted) _controller.setDrafting(false);
+    }
+    if (!mounted) return;
+    if (pinnedConflictsToReport != null) {
+      await _showPinnedConflictsDialog(pinnedConflictsToReport);
+    } else if (emptyReport != null) {
+      await _showIneligibilityDialog(
+        title: 'No eligible recipes found',
+        excluded: emptyReport.excluded,
+        unresolved: emptyReport.unresolved,
+      );
+    }
   }
 
   Future<void> _requestDraft({bool useAI = true}) async {
@@ -678,6 +751,16 @@ class _PlanScreenState extends State<PlanScreen> {
 
   Widget _mealTile(WeekPlan plan, MealPosition position) {
     final meal = plan.meals[position];
+    final recipe = meal?.recipeKey == null ? null : _recipes[meal!.recipeKey];
+    final kcal = (recipe != null &&
+            meal?.servings != null &&
+            recipe.accepts(meal!.servings!))
+        ? recipe.forServings(meal.servings!)[NutrientKey.energyKcal]?.amount
+        : null;
+    final detailLine = [
+      if (meal != null && meal.details.isNotEmpty) meal.details,
+      if (kcal != null) '≈${kcal.round()} kcal',
+    ].join(' · ');
     return ListTile(
       key: ValueKey('meal-${position.day}-${position.slot.name}'),
       enabled: !_busy,
@@ -688,29 +771,31 @@ class _PlanScreenState extends State<PlanScreen> {
             ? 'Add meal'
             : [
                 meal.name,
-                meal.details,
+                detailLine,
               ].where((value) => value.isNotEmpty).join('\n'),
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
       ),
       trailing: widget.onLogRecipe != null &&
               plan.dateFor(position.day).compareTo(
                       DateTime.utc(_now.year, _now.month, _now.day)) <=
                   0 &&
-              _recipes[meal?.recipeKey] != null
+              recipe != null
           ? IconButton(
               tooltip: 'Log separately',
               icon: const Icon(Icons.restaurant_menu_outlined),
               onPressed: _busy
                   ? null
                   : () => widget.onLogRecipe!(
-                      _recipes[meal!.recipeKey]!,
-                      meal.servings!,
+                      recipe,
+                      meal!.servings!,
                       position.slot,
                       DiaryDate.ofLocal(plan.dateFor(position.day))))
           : Icon(meal?.pinned == true
               ? Icons.push_pin
               : meal == null
                   ? Icons.add
-                  : Icons.edit_outlined),
+                  : Icons.swap_horiz_outlined),
       onTap: _busy ? null : () => _editMeal(position),
     );
   }
@@ -741,6 +826,22 @@ class _PlanScreenState extends State<PlanScreen> {
           ],
         ),
       );
+
+  String _profileSubtitle() {
+    final profile = _profile;
+    if (profile == null) return 'Set your target weight, restrictions & goals';
+    final parts = <String>[
+      if (profile.dailyEnergyKcal case final target?)
+        '${target.toStringAsFixed(0)} kcal/day',
+      if (profile.startingWeight != null && profile.targetWeight != null)
+        '${displayAmount(profile.startingWeight!)} → ${displayAmount(profile.targetWeight!)} ${profile.weightUnit.label}',
+      if (profile.dietaryRestrictions.isNotEmpty)
+        profile.dietaryRestrictions.map((r) => r.label).join(', '),
+    ];
+    return parts.isEmpty
+        ? 'Set your target weight, restrictions & goals'
+        : parts.join(' · ');
+  }
 
   Widget _content(BuildContext context) {
     final plan = _plan;
@@ -802,14 +903,37 @@ class _PlanScreenState extends State<PlanScreen> {
           ListTile(
             contentPadding: EdgeInsets.zero,
             title: const Text('Planning profile'),
-            subtitle: Text(switch (_profile?.dailyEnergyKcal) {
-              final target? =>
-                'Your declared target: ${target.toStringAsFixed(0)} kcal/day',
-              null => 'Set your starting weight and goals',
-            }),
+            subtitle: Text(_profileSubtitle()),
             trailing: const Icon(Icons.chevron_right),
             onTap: _busy ? null : _editProfile,
           ),
+          if (widget.recipePlanning != null && plan.meals.isEmpty) ...[
+            GlassSurface(
+              accentBorder: true,
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Prepare your weekly diet & shopping list',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Fill breakfast, lunch & dinner with swappable meal options matching your targets, restrictions & allergies.',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  const SizedBox(height: 10),
+                  SaluTactileButton(
+                    onPressed: _busy ? null : _prepareWeekNow,
+                    icon: const Icon(Icons.restaurant_menu_outlined),
+                    child: const Text('Prepare week & shopping list'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           if (widget.recipePlanning != null && _profile != null) ...[
             if (findPinnedConflicts(plan, _recipes, _profile!)
                 case final conflicts when conflicts.isNotEmpty)

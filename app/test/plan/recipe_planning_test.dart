@@ -229,17 +229,23 @@ void main() {
         RecipeLibrary(DriftFoodRepository(db), LocalDocumentStore(db));
     final starters = {for (final r in await library.load()) r.id: r};
 
-    expect(starters, hasLength(8));
+    expect(starters, hasLength(16));
     final chickpea = starters['chickpea-tomato']!;
     final yogurt = starters['yogurt-oats']!;
     final sardine = starters['sardine-toast']!;
     final tofu = starters['tofu-quinoa']!;
+    final chiaBowl = starters['chia-banana-bowl']!;
+    final blackBeanBowl = starters['black-bean-avocado']!;
 
     expect(chickpea.allergens, isEmpty);
     expect(chickpea.allergenSource, isNotNull);
     expect(yogurt.allergens, {'milk', 'wheatGluten'});
     expect(tofu.allergens, {'soy'});
     expect(sardine.allergens, isNull);
+    expect(chiaBowl.mealTypes, contains('breakfast'));
+    expect(chiaBowl.allergens, {'treeNut'});
+    expect(blackBeanBowl.mealTypes, containsAll(<String>['lunch', 'dinner']));
+    expect(blackBeanBowl.allergens, isEmpty);
 
     // Documented eligible and rejected starters under strict Portuguese milk allergy:
     expect(
@@ -721,5 +727,82 @@ void main() {
       ),
       findsOneWidget,
     );
+  });
+
+  testWidgets(
+      'one-tap Prepare week & shopping list respects restrictions/coeliac and supports visual meal option swaps',
+      (tester) async {
+    final db = AppDatabase.memory();
+    addTearDown(db.close);
+    await installBundledCatalogue(db);
+    final library =
+        RecipeLibrary(DriftFoodRepository(db), LocalDocumentStore(db));
+    final stored = _MemoryWeek(WeekPlan(monday));
+    final profileStore = _Profile(
+      const PlanningProfile(
+        startingWeight: 78,
+        targetWeight: 72,
+        dailyEnergyKcal: 1900,
+        dietaryRestrictions: [DietaryRestriction.vegetarian],
+        medicalConditions: [MedicalCondition.coeliac],
+      ),
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: PlanScreen(
+          now: () => monday,
+          store: stored,
+          profileStore: profileStore,
+          recipePlanning: RecipePlanning(
+            library,
+            FakeOpenAi(reply: const {}).assistant,
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    // Empty week offers one-tap diet & shopping list preparation.
+    expect(find.text('Prepare week & shopping list'), findsOneWidget);
+    await tester.tap(find.text('Prepare week & shopping list'));
+    await tester.pumpAndSettle();
+
+    // All 21 weekly slots are filled and shopping list is generated.
+    expect(stored.week.meals, hasLength(21));
+    expect(stored.week.groceries, isNotEmpty);
+
+    // Every planned recipe must respect Vegetarian + Coeliac (no wheatGluten, no meat/fish).
+    final allRecipes = {for (final r in await library.load()) r.key: r};
+    for (final meal in stored.week.meals.values) {
+      final chosen = allRecipes[meal.recipeKey]!;
+      expect(chosen.allergens, isNotNull);
+      expect(chosen.allergens, isNot(contains('wheatGluten')));
+      expect(chosen.allergens, isNot(contains('fish')));
+    }
+
+    // Swapping Monday breakfast via visual option cards + 1.5x portion chip.
+    final breakfastTile = find.byKey(const ValueKey('meal-0-breakfast'));
+    await tester.ensureVisible(breakfastTile);
+    await tester.pumpAndSettle();
+    await tester.tap(breakfastTile);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Breakfast options'), findsOneWidget);
+    expect(find.text('Tap an option to swap'), findsOneWidget);
+
+    final twoX = find.text('2×');
+    await tester.ensureVisible(twoX);
+    await tester.pumpAndSettle();
+    await tester.tap(twoX);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Review change'));
+    await tester.tap(find.text('Review change'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm plan and groceries'));
+    await tester.pumpAndSettle();
+
+    expect(
+        stored.week.meals[(day: 0, slot: MealSlot.breakfast)]?.servings, 2.0);
   });
 }

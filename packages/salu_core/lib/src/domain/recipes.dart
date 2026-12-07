@@ -51,9 +51,11 @@ final class RecipeVersion {
       this.minServings = .5,
       this.maxServings = 3,
       Set<String>? allergens,
-      this.allergenSource})
+      this.allergenSource,
+      Set<String> mealTypes = const {}})
       : ingredients = List.unmodifiable(ingredients),
-        allergens = allergens == null ? null : Set.unmodifiable(allergens) {
+        allergens = allergens == null ? null : Set.unmodifiable(allergens),
+        mealTypes = Set.unmodifiable(mealTypes) {
     if (id.isEmpty ||
         name.trim().isEmpty ||
         version < 1 ||
@@ -86,7 +88,14 @@ final class RecipeVersion {
   /// listed ingredients — never a cross-contamination guarantee.
   final Set<String>? allergens;
   final String? allergenSource;
+
+  /// Optional preferred meal slot names (`breakfast`, `lunch`, `dinner`).
+  /// Empty means suitable for any slot.
+  final Set<String> mealTypes;
   String get key => '$id@$version';
+
+  bool fitsMealSlot(String slotName) =>
+      mealTypes.isEmpty || mealTypes.contains(slotName);
 
   bool accepts(double portions) =>
       portions.isFinite && portions >= minServings && portions <= maxServings;

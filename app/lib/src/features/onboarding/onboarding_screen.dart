@@ -14,6 +14,7 @@ class OnboardingScreen extends StatelessWidget {
     this.onboardingStore,
     this.gate,
     this.onSaved,
+    this.onPreparePlan,
     this.firstRun = false,
     this.openConnections,
   });
@@ -24,6 +25,7 @@ class OnboardingScreen extends StatelessWidget {
   final OnboardingStore? onboardingStore;
   final DataWriteGate? gate;
   final VoidCallback? onSaved;
+  final Future<void> Function(PlanningProfile profile)? onPreparePlan;
   final bool firstRun;
   final Future<void> Function(BuildContext)? openConnections;
 
@@ -34,6 +36,7 @@ class OnboardingScreen extends StatelessWidget {
         store: onboardingStore!,
         gate: gate,
         onCompleted: onSaved ?? () {},
+        onPreparePlan: onPreparePlan,
         openConnections: openConnections,
       );
     }
@@ -76,9 +79,13 @@ class _ProfileEditor extends StatefulWidget {
 class _ProfileEditorState extends State<_ProfileEditor> {
   final _form = GlobalKey<FormState>();
   final _weight = TextEditingController();
+  final _targetWeight = TextEditingController();
+  final _height = TextEditingController();
+  final _age = TextEditingController();
   final _goal = TextEditingController();
   final _target = TextEditingController();
   final _activity = TextEditingController();
+  final _medicalNotes = TextEditingController();
   final _likes = TextEditingController();
   final _dislikes = TextEditingController();
   final _exclusions = TextEditingController();
@@ -87,6 +94,10 @@ class _ProfileEditorState extends State<_ProfileEditor> {
   final _carbohydrate = TextEditingController();
   final _fat = TextEditingController();
   WeightUnit _unit = WeightUnit.kilograms;
+  BiologicalSex? _equationSex;
+  ActivityLevel? _activityLevel;
+  List<DietaryRestriction> _dietaryRestrictions = const [];
+  List<MedicalCondition> _medicalConditions = const [];
   bool _loading = true;
   bool _loadFailed = false;
   bool _saving = false;
@@ -103,18 +114,28 @@ class _ProfileEditorState extends State<_ProfileEditor> {
       final profile = await widget.store.load();
       if (!mounted) return;
       _weight.text = _formatNumber(profile.startingWeight);
+      _targetWeight.text = _formatNumber(profile.targetWeight);
+      _height.text = _formatNumber(profile.heightCm);
+      _age.text = profile.ageYears?.toString() ?? '';
       _goal.text = profile.energyGoal;
       _target.text = _formatNumber(profile.dailyEnergyKcal);
       _protein.text = _formatNumber(profile.proteinGrams);
       _carbohydrate.text = _formatNumber(profile.carbohydrateGrams);
       _fat.text = _formatNumber(profile.fatGrams);
       _activity.text = profile.habitualActivity;
+      _medicalNotes.text = profile.medicalNotes;
       _likes.text = profile.preferences.likes;
       _dislikes.text = profile.preferences.dislikes;
       _exclusions.text = profile.preferences.exclusions;
       _allergens.text = profile.preferences.strictAllergens;
       setState(() {
         _unit = profile.weightUnit;
+        _equationSex = profile.equationSex;
+        _activityLevel = profile.activityLevel;
+        _dietaryRestrictions =
+            List<DietaryRestriction>.of(profile.dietaryRestrictions);
+        _medicalConditions =
+            List<MedicalCondition>.of(profile.medicalConditions);
         _loading = false;
       });
     } catch (_) {
@@ -142,6 +163,64 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     return null;
   }
 
+  PlanningProfile _draftProfile() => PlanningProfile(
+        startingWeight: _number(_weight.text),
+        targetWeight: _number(_targetWeight.text),
+        weightUnit: _unit,
+        heightCm: _number(_height.text),
+        ageYears: parseProfileAge(_age.text),
+        equationSex: _equationSex,
+        activityLevel: _activityLevel,
+        energyGoal: _goal.text.trim(),
+        dailyEnergyKcal: _number(_target.text),
+        proteinGrams: _number(_protein.text),
+        carbohydrateGrams: _number(_carbohydrate.text),
+        fatGrams: _number(_fat.text),
+        habitualActivity: _activity.text.trim().isNotEmpty
+            ? _activity.text.trim()
+            : (_activityLevel?.label ?? ''),
+        dietaryRestrictions: _dietaryRestrictions,
+        medicalConditions: _medicalConditions,
+        medicalNotes: _medicalNotes.text.trim(),
+        preferences: FoodPreferences(
+          likes: _likes.text.trim(),
+          dislikes: _dislikes.text.trim(),
+          exclusions: _exclusions.text.trim(),
+          strictAllergens: _allergens.text.trim(),
+        ),
+        onboarded: true,
+      );
+
+  void _recalculateTargets() {
+    final outcome = estimateBaselineTargets(_draftProfile());
+    switch (outcome) {
+      case TargetEstimateReady():
+        setState(() {
+          _target.text = _formatNumber(outcome.energyKcal);
+          _protein.text = _formatNumber(outcome.proteinGrams);
+          _carbohydrate.text = _formatNumber(outcome.carbohydrateGrams);
+          _fat.text = _formatNumber(outcome.fatGrams);
+          _saved = false;
+        });
+      case TargetEstimateRequiresGuidance(:final reasons):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Automatic estimate paused (${reasons.join(', ')}). Enter clinician targets or track neutrally.',
+            ),
+          ),
+        );
+      case TargetEstimateIncomplete(:final missingFields):
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Add ${missingFields.join(', ')} to calculate an automatic estimate.',
+            ),
+          ),
+        );
+    }
+  }
+
   Future<void> _save() async {
     if (_saving || !_form.currentState!.validate()) return;
     FocusScope.of(context).unfocus();
@@ -154,22 +233,26 @@ class _ProfileEditorState extends State<_ProfileEditor> {
     );
     try {
       if (widget.preferencesOnly) {
+        final existing = await widget.store.load();
         await widget.store.savePreferences(preferences);
+        if (_dietaryRestrictions.length !=
+                existing.dietaryRestrictions.length ||
+            !_dietaryRestrictions
+                .every(existing.dietaryRestrictions.contains) ||
+            _medicalConditions.length != existing.medicalConditions.length ||
+            !_medicalConditions.every(existing.medicalConditions.contains) ||
+            _medicalNotes.text.trim() != existing.medicalNotes) {
+          await widget.store.save(
+            existing.copyWith(
+              dietaryRestrictions: _dietaryRestrictions,
+              medicalConditions: _medicalConditions,
+              medicalNotes: _medicalNotes.text.trim(),
+              preferences: preferences,
+            ),
+          );
+        }
       } else {
-        await widget.store.save(
-          PlanningProfile(
-            startingWeight: _number(_weight.text),
-            weightUnit: _unit,
-            energyGoal: _goal.text.trim(),
-            dailyEnergyKcal: _number(_target.text),
-            proteinGrams: _number(_protein.text),
-            carbohydrateGrams: _number(_carbohydrate.text),
-            fatGrams: _number(_fat.text),
-            habitualActivity: _activity.text.trim(),
-            preferences: preferences,
-            onboarded: true,
-          ),
-        );
+        await widget.store.save(_draftProfile());
       }
     } catch (_) {
       if (!mounted) return;
@@ -197,9 +280,13 @@ class _ProfileEditorState extends State<_ProfileEditor> {
   void dispose() {
     for (final controller in [
       _weight,
+      _targetWeight,
+      _height,
+      _age,
       _goal,
       _target,
       _activity,
+      _medicalNotes,
       _likes,
       _dislikes,
       _exclusions,
@@ -247,7 +334,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
           children: [
             if (!widget.preferencesOnly) ...[
               const Text(
-                'Record your starting point and any goals you’ve chosen. No targets are calculated for you.',
+                'Update your weight goal, restrictions, and daily calorie targets anytime.',
               ),
               const SizedBox(height: 16),
               Row(
@@ -287,11 +374,113 @@ class _ProfileEditorState extends State<_ProfileEditor> {
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _targetWeight,
+                enabled: !_saving,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Target weight (optional)',
+                  suffixText: _unit.label,
+                ),
+                validator: (text) => _validateNumber(text, required: false),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _height,
+                      enabled: !_saving,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Height (optional)',
+                        suffixText: 'cm',
+                      ),
+                      validator: (text) =>
+                          _validateNumber(text, required: false),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _age,
+                      enabled: !_saving,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Age (optional)',
+                        suffixText: 'yr',
+                      ),
+                      validator: validateOptionalAge,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  ChoiceChip(
+                    label: const Text('Female'),
+                    selected: _equationSex == BiologicalSex.female,
+                    onSelected: _saving
+                        ? null
+                        : (selected) => setState(() {
+                              _equationSex =
+                                  selected ? BiologicalSex.female : null;
+                              _saved = false;
+                            }),
+                  ),
+                  ChoiceChip(
+                    label: const Text('Male'),
+                    selected: _equationSex == BiologicalSex.male,
+                    onSelected: _saving
+                        ? null
+                        : (selected) => setState(() {
+                              _equationSex =
+                                  selected ? BiologicalSex.male : null;
+                              _saved = false;
+                            }),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  for (final level in ActivityLevel.values)
+                    ChoiceChip(
+                      label: Text(level.label),
+                      selected: _activityLevel == level,
+                      onSelected: _saving
+                          ? null
+                          : (selected) => setState(() {
+                                _activityLevel = selected ? level : null;
+                                _saved = false;
+                              }),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
               _textField(
                 _goal,
                 'Declared energy goal (optional)',
                 hint: 'In your own words',
               ),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: _saving ? null : _recalculateTargets,
+                icon: const Icon(Icons.auto_fix_high_outlined, size: 18),
+                label: const Text('Calculate suggested calorie target'),
+              ),
+              const SizedBox(height: 8),
               TextFormField(
                 controller: _target,
                 enabled: !_saving,
@@ -304,6 +493,7 @@ class _ProfileEditorState extends State<_ProfileEditor> {
                 ),
                 validator: (text) => _validateNumber(text, required: false),
               ),
+              const SizedBox(height: 10),
               _textField(
                 _activity,
                 'Usual activity (optional)',
@@ -318,48 +508,69 @@ class _ProfileEditorState extends State<_ProfileEditor> {
                       (_carbohydrate, 'Carbohydrate'),
                       (_fat, 'Fat')
                     ])
-                      TextFormField(
-                          controller: controller,
-                          enabled: !_saving,
-                          keyboardType: const TextInputType.numberWithOptions(
-                              decimal: true),
-                          decoration: InputDecoration(
-                              labelText: label, suffixText: 'g/day'),
-                          validator: (text) =>
-                              _validateNumber(text, required: false)),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: TextFormField(
+                            controller: controller,
+                            enabled: !_saving,
+                            keyboardType: const TextInputType.numberWithOptions(
+                                decimal: true),
+                            decoration: InputDecoration(
+                                labelText: label, suffixText: 'g/day'),
+                            validator: (text) =>
+                                _validateNumber(text, required: false)),
+                      ),
                   ]),
-              const SizedBox(height: 24),
-              Text('Food preferences', style: titleStyle),
+              const SizedBox(height: 20),
+              Text('Restrictions, allergies & preferences', style: titleStyle),
             ],
-            const Text(
-              'Optional. These stay on this device unless you choose to send them for meal suggestions.',
-            ),
             const SizedBox(height: 8),
-            _textField(
-              _likes,
-              'Likes',
-              hint: 'Foods or cuisines you enjoy',
-              maxLines: 3,
+            DietaryRestrictionsSelector(
+              selected: _dietaryRestrictions,
+              onChanged: (next) => setState(() {
+                _dietaryRestrictions = next;
+                _saved = false;
+              }),
+              enabled: !_saving,
             ),
-            _textField(
-              _dislikes,
-              'Dislikes',
-              hint: 'Foods you prefer to avoid',
-              maxLines: 3,
-            ),
-            _textField(
-              _exclusions,
-              'Must exclude',
-              hint: 'Separate foods with commas or new lines',
-              maxLines: 4,
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             StrictAllergenSelector(
               controller: _allergens,
               enabled: !_saving,
               onChanged: () {
                 if (_saved) setState(() => _saved = false);
               },
+            ),
+            const SizedBox(height: 14),
+            MedicalConditionsSelector(
+              selected: _medicalConditions,
+              onChanged: (next) => setState(() {
+                _medicalConditions = next;
+                _saved = false;
+              }),
+              notesController: _medicalNotes,
+              enabled: !_saving,
+            ),
+            const SizedBox(height: 14),
+            _textField(
+              _likes,
+              'Likes',
+              hint: 'Foods or cuisines you enjoy',
+              maxLines: 3,
+            ),
+            const SizedBox(height: 10),
+            _textField(
+              _dislikes,
+              'Dislikes',
+              hint: 'Foods you prefer to avoid',
+              maxLines: 3,
+            ),
+            const SizedBox(height: 10),
+            _textField(
+              _exclusions,
+              'Must exclude',
+              hint: 'Separate foods with commas or new lines',
+              maxLines: 4,
             ),
             if (_saved) ...[
               const SizedBox(height: 12),

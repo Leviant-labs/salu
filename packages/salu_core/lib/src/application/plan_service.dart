@@ -362,15 +362,15 @@ final class PlanService {
   }
 
   /// Finds pinned meals in [plan] that conflict with [profile]'s strict
-  /// allergens or exclusions (and optional [cookingLimit]).
+  /// allergens, dietary restrictions, or exclusions (and optional [cookingLimit]).
   List<PinnedMealConflict> findPinnedConflicts(
     WeekPlan plan,
     Map<String, RecipeVersion> recipes,
     PlanningProfile profile, {
     int? cookingLimit,
   }) {
-    final exclusions = profile.preferences.exclusionItems;
-    final strictAllergens = profile.preferences.allergenItems;
+    final exclusions = profile.effectiveExclusions;
+    final strictAllergens = profile.effectiveStrictAllergens;
     final conflicts = <PinnedMealConflict>[];
     for (final entry in plan.meals.entries) {
       final meal = entry.value;
@@ -421,6 +421,96 @@ final class PlanService {
       }
     }
     return List.unmodifiable(conflicts);
+  }
+
+  /// Prepares a ready-to-use weekly diet and reconciled shopping list from
+  /// [recipes] matching [profile]'s dietary restrictions, allergies, medical
+  /// exclusions, dislikes, and calorie/macro targets.
+  ///
+  /// Existing meals and pinned slots are preserved; only empty slots outside
+  /// [keepDays] are populated.
+  WeekPlan prepareWeekPlan(
+    WeekPlan plan,
+    List<RecipeVersion> recipes,
+    PlanningProfile profile, {
+    Set<int> keepDays = const {},
+    int? cookingLimit,
+  }) {
+    final byKey = {for (final recipe in recipes) recipe.key: recipe};
+    final latest = <String, RecipeVersion>{};
+    for (final recipe in recipes) {
+      if ((latest[recipe.id]?.version ?? 0) < recipe.version) {
+        latest[recipe.id] = recipe;
+      }
+    }
+    final eligible = [
+      for (final recipe in latest.values)
+        if (recipeEligible(
+          recipe,
+          exclusions: profile.effectiveExclusions,
+          strictAllergens: profile.effectiveStrictAllergens,
+          cookingLimit: cookingLimit,
+        ))
+          recipe,
+    ];
+    if (eligible.isEmpty) return plan;
+
+    final meals = Map<PlanMealPosition, PlannedMeal>.of(plan.meals);
+    final uses = <String, int>{};
+    for (final meal in meals.values) {
+      if (meal.recipeKey case final key?) {
+        uses.update(key, (count) => count + 1, ifAbsent: () => 1);
+      }
+    }
+
+    for (var day = 0; day < 7; day++) {
+      if (keepDays.contains(day)) continue;
+      final emptySlots = [
+        for (final slot in PlanMealSlot.values)
+          if (!meals.containsKey((day: day, slot: slot))) slot,
+      ];
+      for (var i = 0; i < emptySlots.length; i++) {
+        final slot = emptySlots[i];
+        final position = (day: day, slot: slot);
+        final remainingSlots = emptySlots.length - i;
+        final current = dayTotals(meals, day, byKey);
+        final slotRecipes = [
+          for (final recipe in eligible)
+            if (recipe.fitsMealSlot(slot.name)) recipe,
+        ];
+        final pool = slotRecipes.isNotEmpty ? slotRecipes : eligible;
+        final ranked = rankRecipePortions(
+          recipes: pool,
+          uses: uses,
+          dislikes: profile.preferences.dislikeItems,
+          exclusions: profile.effectiveExclusions,
+          strictAllergens: profile.effectiveStrictAllergens,
+          cookingLimit: cookingLimit,
+          remaining: {
+            for (final target in profile.targets.entries)
+              if (current[target.key]?.complete == true ||
+                  !meals.keys.any((pos) => pos.day == day))
+                target.key:
+                    ((target.value - (current[target.key]?.amount ?? 0)) /
+                            remainingSlots)
+                        .clamp(0, double.infinity)
+                        .toDouble(),
+          },
+        );
+        if (ranked.isEmpty) continue;
+        final choice = ranked.first;
+        meals[position] = PlannedMeal(
+          choice.recipe.name,
+          details:
+              '${_displayAmount(choice.servings)} servings · ${choice.recipe.prepMinutes} min',
+          recipeKey: choice.recipe.key,
+          servings: choice.servings,
+        );
+        uses.update(choice.recipe.key, (count) => count + 1, ifAbsent: () => 1);
+      }
+    }
+
+    return reconcileGroceries(plan.copyWith(meals: meals), byKey);
   }
 }
 

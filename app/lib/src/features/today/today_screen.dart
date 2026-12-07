@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:salu_core/salu_core.dart';
 
 import '../../assistant/assistant.dart';
@@ -22,8 +23,13 @@ import '../search/library_screen.dart';
 class TodayScreen extends ConsumerWidget {
   const TodayScreen({super.key});
 
-  Future<void> _edit(BuildContext context, WidgetRef ref, PhotoMeal? meal,
-      {String correction = ''}) async {
+  Future<void> _edit(
+    BuildContext context,
+    WidgetRef ref,
+    PhotoMeal? meal, {
+    String correction = '',
+    ImageSource? autoPickSource,
+  }) async {
     final today = ref.read(todayDiaryDateProvider);
     await Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => MealEditor(
@@ -40,6 +46,7 @@ class TodayScreen extends ConsumerWidget {
         date: ref.read(visibleDiaryDateProvider),
         today: today,
         initialCorrection: correction,
+        autoPickSource: autoPickSource,
         library: FoodLibrary(
           ref.read(documentStoreProvider),
           gate: ref.read(dataWriteGateProvider),
@@ -133,6 +140,9 @@ class TodayScreen extends ConsumerWidget {
     final date = ref.watch(visibleDiaryDateProvider);
     final meals = ref.watch(todayMealsProvider);
     final entries = ref.watch(todayEntriesProvider);
+    final profileTargets =
+        ref.watch(planningProfileProvider).valueOrNull?.targets ??
+            const <NutrientKey, double>{};
     final photos = meals.valueOrNull ?? const <PhotoMeal>[];
     final legacy = entries.valueOrNull ?? const <LoggedEntry>[];
     final profiles = [
@@ -178,10 +188,38 @@ class TodayScreen extends ConsumerWidget {
             style: theme.textTheme.bodyMedium
                 ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
         const SizedBox(height: 12),
-        SaluTactileButton(
-          onPressed: () => _edit(context, ref, null),
-          icon: const Icon(Icons.add_a_photo_outlined),
-          child: Text(l10n.todayLogMeal),
+        Row(
+          children: [
+            Expanded(
+              child: SaluTactileButton(
+                onPressed: () => _edit(context, ref, null),
+                icon: const Icon(Icons.add_a_photo_outlined),
+                child: Text(l10n.todayLogMeal),
+              ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filledTonal(
+              tooltip: 'Snap meal photo',
+              onPressed: () => _edit(
+                context,
+                ref,
+                null,
+                autoPickSource: ImageSource.camera,
+              ),
+              icon: const Icon(Icons.photo_camera_outlined),
+            ),
+            const SizedBox(width: 4),
+            IconButton.outlined(
+              tooltip: 'Pick from gallery',
+              onPressed: () => _edit(
+                context,
+                ref,
+                null,
+                autoPickSource: ImageSource.gallery,
+              ),
+              icon: const Icon(Icons.photo_library_outlined),
+            ),
+          ],
         ),
         const SizedBox(height: 4),
         Wrap(
@@ -224,6 +262,7 @@ class TodayScreen extends ConsumerWidget {
           DiarySummary(
             profiles: profiles,
             isToday: date == today,
+            targets: profileTargets,
           ),
           const SizedBox(height: 12),
         ],

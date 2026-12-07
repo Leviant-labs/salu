@@ -23,6 +23,7 @@ export 'src/domain/photo_meal.dart';
 export 'src/domain/planning_profile.dart';
 export 'src/domain/recipes.dart';
 export 'src/domain/quantity.dart';
+export 'src/domain/target_estimator.dart';
 export 'src/domain/time.dart';
 export 'src/platform/health.dart';
 export 'src/providers/endpoint_profile.dart';

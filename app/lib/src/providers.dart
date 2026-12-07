@@ -194,6 +194,9 @@ final planningProfileStoreProvider = Provider<PlanningProfileStore>(
     gate: ref.watch(dataWriteGateProvider),
   ),
 );
+final planningProfileProvider = FutureProvider<PlanningProfile>((ref) async {
+  return ref.watch(planningProfileStoreProvider).load();
+});
 final onboardingStoreProvider = Provider<OnboardingStore>(
     (ref) => OnboardingStore(ref.watch(documentStoreProvider)));
 final weekPlanStoreProvider = Provider<WeekPlanStore>(

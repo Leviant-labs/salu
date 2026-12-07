@@ -41,6 +41,8 @@ Map<String, Object?> encodeRecipe(RecipeVersion recipe) => {
         'allergens': (recipe.allergens!.toList()..sort()),
       if (recipe.allergenSource != null)
         'allergenSource': recipe.allergenSource,
+      if (recipe.mealTypes.isNotEmpty)
+        'mealTypes': (recipe.mealTypes.toList()..sort()),
       'ingredients': [
         for (final ingredient in recipe.ingredients)
           encodeRecipeIngredient(ingredient),
@@ -86,6 +88,9 @@ RecipeVersion decodeRecipe(Map<String, dynamic> row) {
   final allergens = _optionalStringList(row['allergens'], 'allergens')?.toSet();
   final allergenSource =
       _optionalString(row['allergenSource'], 'allergenSource');
+  final mealTypes =
+      _optionalStringList(row['mealTypes'], 'mealTypes')?.toSet() ??
+          const <String>{};
 
   final rawIngredients = row['ingredients'];
   if (rawIngredients is! List || rawIngredients.isEmpty) {
@@ -117,6 +122,7 @@ RecipeVersion decodeRecipe(Map<String, dynamic> row) {
     maxServings: maxServings,
     allergens: allergens,
     allergenSource: allergenSource,
+    mealTypes: mealTypes,
     ingredients: ingredients,
   );
 }
